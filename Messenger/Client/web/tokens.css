@@ -35,7 +35,7 @@ html[data-theme="dark"] {
   --color-field: var(--color-accent);
   --color-error: oklch(70% 0.17 27); --color-success: oklch(72% 0.13 150);
   --color-chat-bg: oklch(12% 0.012 260);
-  --color-bubble-in: oklch(25% 0.01 260); --color-bubble-in-ink: oklch(90% 0.01 260);
+  --color-bubble-in: oklch(25% 0.01 260); --color-bubble-in-ink: oklch(99% 0 0);
   --color-bubble-name: oklch(74% 0.16 8);
-  --color-bubble-out: oklch(66% 0.2 265); --color-bubble-out-ink: oklch(16% 0.012 260); --color-bubble-meta-out: oklch(60% 0.03 265);
+  --color-bubble-out: oklch(66% 0.2 265); --color-bubble-out-ink: oklch(16% 0.012 260); --color-bubble-meta-out: oklch(99% 0 0);
 }

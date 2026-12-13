@@ -471,6 +471,27 @@
       state.known[target].add(key);
       return false;
     }
+    // Поиск существующего оптимистичного сообщения по user+message+message2
+    // (без учёта времени, т.к. сервер генерирует своё время).
+    const existingIdx = existing.findIndex(function (m) {
+      return String(m.user || '').toLowerCase() === String(item.user || '').toLowerCase()
+          && String(m.message || '') === String(item.message || '')
+          && String(m.message2 || '') === String(item.message2 || '');
+    });
+    if (existingIdx >= 0) {
+      // Обновляем оптимистичное сообщение данными с сервера
+      const old = existing[idx];
+      const updated = Object.assign({}, old, item);
+      delete item.temp;
+      delete item._failed;
+      state.threads[target][idx] = updated;
+      state.known[target].add(key);
+      state.known[target].add(messageKey(updated));
+      debounceSave();
+      appendMessageToCache(target, updated);
+      renderThread(target);
+      return false;
+    }
     state.known[target].add(key);
     if (!state.threads[target]) state.threads[target] = [];
     state.threads[target].push(item);
