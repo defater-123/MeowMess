@@ -124,170 +124,123 @@
     return String(target || '').split('/')[0];
   }
 
-  // ------------------------------------------------------------- файловой кэш (через локальный API)
-  // Структура 1 в 1 как на сервере:
-  // data/groups.json — группы с вложенными messages
-  // data/messages.json — ЛС по ключу "user1|user2"
-  // chat/ — текстовые логи
-  // files/index.json — индекс файлов
+  // ------------------------------------------------------------- локальный кэш (localStorage)
+  // Кэш хранится в localStorage пользователя:
+  // meowmess_threads_<user> — { target: [messages] }
+  // meowmess_dialogs_<user> — { groups, direct, users, me }
+  // meowmess_known_<user>   — { target: [keys] }
   const CACHE_MAX_MESSAGES = 500; // на диалог (как на сервере)
   const CACHE_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 дней
 
-  async function apiCache(path, options) {
-    const headers = { 'Content-Type': 'application/json' };
-    const user = (state.dialogs.me && state.dialogs.me.user) || Api.user;
-    if (user) headers['X-MeowMess-User'] = user;
-    const res = await fetch(path, { ...options, headers, credentials: 'include' });
-    return res.json();
+  function cacheKey(suffix) {
+    const user = (state.dialogs.me && state.dialogs.me.user) || Api.user || 'anon';
+    return 'meowmess_' + suffix + '_' + user;
   }
 
-  async function loadCache() {
+  function loadCache() {
     try {
-      const [groupsRes, messagesRes, knownRes] = await Promise.all([
-        apiCache('/__cache/groups'),
-        apiCache('/__cache/messages'),
-        apiCache('/__cache/known'),
-      ]);
-      // Собираем dialogs из groups + messages для совместимости
-      if (groupsRes.ok && messagesRes.ok) {
-        const groups = groupsRes.data || [];
-        const allDirect = messagesRes.data || {};
-        const directList = [];
-        const me = (state.dialogs.me && state.dialogs.me.user) || Api.user;
-        for (const [key, msgs] of Object.entries(allDirect)) {
-          const [u1, u2] = key.split("|");
-          const peer = u1 === me.toLowerCase() ? u2 : u1;
-          const last = msgs[msgs.length - 1] || null;
-          directList.push({
-            peer: peer,
-            last: last ? { user: last.user, text: last.message || "", time: last.time } : null,
-            unread: 0
+      const dialogsRaw = localStorage.getItem(cacheKey('dialogs'));
+      const knownRaw = localStorage.getItem(cacheKey('known'));
+      const threadsRaw = localStorage.getItem(cacheKey('threads'));
+
+      if (dialogsRaw) {
+        state.dialogs = JSON.parse(dialogsRaw);
+      }
+      if (knownRaw) {
+        const obj = JSON.parse(knownRaw);
+        Object.keys(obj).forEach(function (k) {
+          state.known[k] = new Set(obj[k]);
+        });
+      }
+      if (threadsRaw) {
+        state.threads = JSON.parse(threadsRaw);
+        // Восстанавливаем Set'ы known для каждого диалога
+        Object.keys(state.threads).forEach(function (target) {
+          if (!state.known[target]) state.known[target] = new Set();
+          const msgs = state.threads[target];
+          // Очистка старых
+          if (msgs.length > CACHE_MAX_MESSAGES) {
+            state.threads[target] = msgs.slice(-CACHE_MAX_MESSAGES);
+          }
+          const cutoff = Date.now() - CACHE_MAX_AGE;
+          state.threads[target] = state.threads[target].filter(function (m) {
+            return Date.parse(m.time) > cutoff;
           });
-        }
-        const groupsList = groups.map(g => {
-          const msgs = g.messages || [];
-          const last = msgs[msgs.length - 1] || null;
-          return {
-            name: g.name,
-            owner: g.owner,
-            members: g.members || [],
-            last: last ? { user: last.user, text: last.message || "", time: last.time } : null,
-            unread: 0
-          };
-        });
-        state.dialogs = { groups: groupsList, direct: directList, users: [], me: { user: me } };
-      }
-      if (knownRes.ok) {
-        Object.keys(knownRes.data).forEach(function (k) {
-          state.known[k] = new Set(knownRes.data[k]);
+          state.threads[target].forEach(function (m) {
+            state.known[target].add(messageKey(m));
+          });
         });
       }
-      console.log('[cache] loaded groups + messages + known');
+      console.log('[cache] loaded from localStorage');
     } catch (e) {
       console.warn('[cache] load failed:', e);
     }
   }
 
-  // Периодическое полное сохранение всех сообщений в файловый кэш
-  function startPeriodicCacheSync() {
-    // Каждые 30 секунд сохраняем все открытые диалоги
-    setInterval(async function () {
-      for (const target of Object.keys(state.threads)) {
-        const msgs = state.threads[target];
-        if (msgs && msgs.length) {
-          await saveMessagesToCache(target);
-        }
-      }
-      // Также сохраняем dialogs и known
-      await flushCache();
-    }, 30000);
-  }
-
-  function debounceSave() {
-    if (state._saveTimer) clearTimeout(state._saveTimer);
-    state._saveTimer = setTimeout(flushCache, 300);
-  }
-
-  async function flushCache() {
+  function saveCache() {
     try {
       const knownObj = {};
       Object.keys(state.known).forEach(function (k) {
         knownObj[k] = Array.from(state.known[k]);
       });
-      // Сохраняем known + dialogs (compat)
-      await Promise.all([
-        apiCache('/__cache/dialogs', { method: 'POST', body: JSON.stringify(state.dialogs) }),
-        apiCache('/__cache/known', { method: 'POST', body: JSON.stringify(knownObj) }),
-      ]);
+      localStorage.setItem(cacheKey('dialogs'), JSON.stringify(state.dialogs));
+      localStorage.setItem(cacheKey('known'), JSON.stringify(knownObj));
+      localStorage.setItem(cacheKey('threads'), JSON.stringify(state.threads));
+      console.log('[cache] saved to localStorage');
     } catch (e) {
       console.warn('[cache] save failed:', e);
     }
   }
 
-  // Загрузка сообщений конкретного диалога из файлового кэша
-  async function loadMessagesFromCache(target) {
+  function debounceSave() {
+    if (state._saveTimer) clearTimeout(state._saveTimer);
+    state._saveTimer = setTimeout(saveCache, 300);
+  }
+
+  // Загрузка сообщений конкретного диалога из localStorage кэша
+  function loadMessagesFromCache(target) {
     try {
-      const kind = targetKind(target);
-      const name = targetName(target);
-      const path = kind === 'group'
-        ? '/__cache/messages/group/' + encodeURIComponent(name)
-        : '/__cache/messages/direct/' + encodeURIComponent(name);
-      const res = await apiCache(path);
-      if (res.ok && Array.isArray(res.data)) {
-        let msgs = res.data;
-        if (msgs.length > CACHE_MAX_MESSAGES) msgs = msgs.slice(-CACHE_MAX_MESSAGES);
-        const cutoff = Date.now() - CACHE_MAX_AGE;
-        msgs = msgs.filter(function (m) { return Date.parse(m.time) > cutoff; });
-        state.threads[target] = msgs;
-        if (!state.known[target]) state.known[target] = new Set();
-        msgs.forEach(function (m) { state.known[target].add(messageKey(m)); });
-        console.log('[cache] loaded messages for', target, msgs.length);
-      }
+      const threadsRaw = localStorage.getItem(cacheKey('threads'));
+      if (!threadsRaw) return;
+      const threads = JSON.parse(threadsRaw);
+      const msgs = threads[target] || [];
+      if (!msgs.length) return;
+      let clean = msgs;
+      if (clean.length > CACHE_MAX_MESSAGES) clean = clean.slice(-CACHE_MAX_MESSAGES);
+      const cutoff = Date.now() - CACHE_MAX_AGE;
+      clean = clean.filter(function (m) { return Date.parse(m.time) > cutoff; });
+      state.threads[target] = clean;
+      if (!state.known[target]) state.known[target] = new Set();
+      clean.forEach(function (m) { state.known[target].add(messageKey(m)); });
+      console.log('[cache] loaded messages for', target, clean.length);
     } catch (e) {
       console.warn('[cache] load messages failed:', e);
     }
   }
 
   // Сохранение ОДНОГО сообщения (append) — эффективно
-  async function appendMessageToCache(target, msg, retries = 2) {
+  function appendMessageToCache(target, msg) {
     try {
-      const kind = targetKind(target);
-      const name = targetName(target);
-      const path = kind === 'group'
-        ? '/__cache/messages/group/append'
-        : '/__cache/messages/direct/append';
-      await apiCache(path, {
-        method: 'POST',
-        body: JSON.stringify({ name, peer: name, message: msg })
-      });
+      if (!state.threads[target]) state.threads[target] = [];
+      state.threads[target].push(msg);
+      if (!state.known[target]) state.known[target] = new Set();
+      state.known[target].add(messageKey(msg));
+      debounceSave();
       console.log('[cache] appended message to', target);
     } catch (e) {
       console.warn('[cache] append message failed:', e);
-      if (retries > 0) {
-        await new Promise(r => setTimeout(r, 200));
-        return appendMessageToCache(target, msg, retries - 1);
-      }
     }
   }
 
-  // Сохранение всего диалога (полная замена) — для совместимости/миграции
-  async function saveMessagesToCache(target, retries = 2) {
+  // Сохранение всего диалога (полная замена)
+  function saveMessagesToCache(target) {
     try {
       const msgs = state.threads[target];
       if (!msgs || !msgs.length) return;
-      const kind = targetKind(target);
-      const name = targetName(target);
-      const path = kind === 'group'
-        ? '/__cache/messages/group/' + encodeURIComponent(name)
-        : '/__cache/messages/direct/' + encodeURIComponent(name);
-      await apiCache(path, { method: 'POST', body: JSON.stringify(msgs) });
+      debounceSave();
       console.log('[cache] saved', msgs.length, 'messages for', target);
     } catch (e) {
       console.warn('[cache] save messages failed:', e);
-      if (retries > 0) {
-        await new Promise(r => setTimeout(r, 200));
-        return saveMessagesToCache(target, retries - 1);
-      }
     }
   }
 
@@ -687,7 +640,6 @@
     renderList(); // мгновенный рендер из кэша
     loadDialogs();
     startPolling();
-    startPeriodicCacheSync(); // периодическое сохранение кэша
   }
 
   function setAuthMode(mode) {
@@ -1505,14 +1457,15 @@
         state.threads = {};
         state.known = {};
         state.target = null;
-        // Очищаем файловой кэш через API
+        // Очищаем localStorage кэш пользователя
         const user = (state.dialogs.me && state.dialogs.me.user) || Api.user;
         if (user) {
-          fetch('/__cache/clear', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-MeowMess-User': user },
-            credentials: 'include'
-          }).catch(function () {});
+          const prefix = 'meowmess_' + user + '_';
+          Object.keys(localStorage).forEach(function (k) {
+            if (k.startsWith(prefix)) {
+              localStorage.removeItem(k);
+            }
+          });
         }
         showGate();
       }
