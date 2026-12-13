@@ -151,6 +151,13 @@
 .msg__read { display: inline-flex; align-items: center; color: var(--color-bubble-meta); font: 400 var(--text-xs)/1 var(--font-body); font-variant-numeric: tabular-nums; }
 .msg__read .icon { width: 14px; height: 14px; }
 .msg--out .msg__time, .msg--out .msg__read { color: var(--color-bubble-meta-out); }
+.msg__status { font: 400 var(--text-xs)/1 var(--font-body); }
+.msg__status--sending { color: var(--color-muted); animation: pulse 1.5s infinite; }
+.msg__status--failed { color: var(--color-error); cursor: pointer; }
+.msg__status--failed:hover { color: var(--color-error-deep); }
+.msg--sending { opacity: 0.7; }
+.msg--failed { opacity: 0.8; }
+@keyframes pulse { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
 .file { display: flex; align-items: center; gap: var(--space-sm); margin-top: var(--space-sm); padding: var(--space-sm); border: 1px solid color-mix(in oklab, currentColor 35%, transparent); border-radius: var(--radius-control); text-align: left; }
 .file__body { display: flex; flex-direction: column; gap: var(--space-2xs); min-width: 0; }
 .file__name { color: inherit; font: 700 var(--text-sm)/1.2 var(--font-body); overflow-wrap: break-word; min-width: 0; }

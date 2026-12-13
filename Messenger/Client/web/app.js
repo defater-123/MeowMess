@@ -362,11 +362,17 @@
       }
     }
     const text = String(message.message || '');
-    return '<article class="msg ' + (mine ? 'msg--out' : 'msg--in') + '" style="--i:' + index + '">' +
+    let statusHtml = '';
+    if (message.temp) {
+      statusHtml = '<span class="msg__status msg__status--sending" aria-hidden="true">●</span>';
+    } else if (message._failed) {
+      statusHtml = '<span class="msg__status msg__status--failed" title="Не отправлено. Нажмите для повтора" aria-hidden="true">✕</span>';
+    }
+    return '<article class="msg ' + (mine ? 'msg--out' : 'msg--in') + (message.temp ? ' msg--sending' : '') + (message._failed ? ' msg--failed' : '') + '" data-mid="' + esc(message.mid || '') + '" style="--i:' + index + '">' +
       '<p class="msg__who">' + esc(mine ? 'вы' : message.user) + '</p>' +
       (text ? '<p class="msg__text">' + esc(text) + '</p>' : '') +
       attachment +
-      '<p class="msg__foot"><time class="msg__time">' + esc(time) + '</time></p>' +
+      '<p class="msg__foot"><time class="msg__time">' + esc(time) + '</time>' + statusHtml + '</p>' +
       '</article>';
   }
 
@@ -716,34 +722,71 @@
       attachment = uploaded.file;
     }
 
-    const data = await Api.send(target, text || (file ? '📎 ' + file.name : ''), null, attachment);
-    if (!data.ok) {
-      textEl.setAttribute('aria-invalid', 'true');
-      textEl.title = 'Не отправлено: ' + (data.error || 'ошибка сервера');
-      textEl.focus();
-      return;
-    }
-    // Ответ /api/send содержит envelope с полями user/message/time/mid.
-    // Берём mid из ответа (или из того, что отправили) — по нему эхо из
-    // inbox будет опознано и не выведется второй раз.
-    const received = data.message || {};
-    const sent = {
-      user: received.user || Api.user,
-      message: received.message !== undefined ? received.message : text,
-      time: received.time || new Date().toISOString(),
-      message2: received.message2 || target,
-      mid: received.mid || Api.lastMid,
-      file: received.file || attachment
+    // Оптимистичная отправка: показываем сообщение сразу, сервер ответит в фоне
+    const tempMid = 'temp-' + Date.now() + '-' + Math.random().toString(16).slice(2);
+    const tempSent = {
+      user: Api.user,
+      message: text || (file ? '📎 ' + file.name : ''),
+      time: new Date().toISOString(),
+      message2: target,
+      mid: tempMid,
+      file: attachment,
+      temp: true
     };
-    if (!sent.mid) sent.mid = Api.lastMid;
-    if (appendMessage(target, sent)) appendMessageToDOM(target, sent);
-    setPreview(target, sent);
+    if (appendMessage(target, tempSent)) appendMessageToDOM(target, tempSent);
+    setPreview(target, tempSent);
     clearAttachment();
     textEl.value = '';
     textEl.title = '';
     growComposer();
     textEl.focus();
-    loadDialogs();
+
+    // Отправляем на сервер в фоне (не блокируем интерфейс)
+    Api.send(target, text || (file ? '📎 ' + file.name : ''), tempMid, attachment)
+      .then(function (data) {
+        if (!data.ok) {
+          // Сервер вернул ошибку — помечаем сообщение как неотправленное
+          const msgEl = document.querySelector('.msg[style*="--i"]'); // не ищем, просто помечаем
+          // Находим наше временное сообщение по mid
+          const threads = state.threads[target];
+          if (threads) {
+            const idx = threads.findIndex(function (m) { return m.mid === tempMid; });
+            if (idx >= 0) {
+              threads[idx]._failed = true;
+              renderThread(target);
+            }
+          }
+          textEl.title = 'Не отправлено: ' + (data.error || 'ошибка сервера');
+          return;
+        }
+        // Сервер принял — обновляем сообщение (меняем mid, time, убираем temp)
+        const received = data.message || {};
+        const threads = state.threads[target];
+        if (threads) {
+          const idx = threads.findIndex(function (m) { return m.mid === tempMid; });
+          if (idx >= 0) {
+            threads[idx].mid = received.mid || Api.lastMid;
+            threads[idx].time = received.time || new Date().toISOString();
+            threads[idx].message = received.message !== undefined ? received.message : threads[idx].message;
+            threads[idx].file = received.file || threads[idx].file;
+            delete threads[idx].temp;
+            state.known[target].add(messageKey(threads[idx]));
+            renderThread(target);
+          }
+        }
+      })
+      .catch(function (err) {
+        console.error('[send] network error:', err);
+        const threads = state.threads[target];
+        if (threads) {
+          const idx = threads.findIndex(function (m) { return m.mid === tempMid; });
+          if (idx >= 0) {
+            threads[idx]._failed = true;
+            renderThread(target);
+          }
+        }
+        textEl.title = 'Не отправлено: сеть';
+      });
   }
 
   // ------------------------------------------------------- вложения
@@ -1601,4 +1644,49 @@
   } else {
     showGate();
   }
+
+  // Публичный API для переотправки сообщений (из onclick в HTML)
+  window.MeowMess = window.MeowMess || {};
+  window.MeowMess.resendMessage = function (el) {
+    const msgEl = el.closest('.msg');
+    if (!msgEl) return;
+    const mid = msgEl.getAttribute('data-mid');
+    if (!mid) return;
+    const target = state.target;
+    if (!target) return;
+    const threads = state.threads[target];
+    if (!threads) return;
+    const idx = threads.findIndex(function (m) { return m.mid === mid; });
+    if (idx < 0) return;
+    const item = threads[idx];
+    // Повторная отправка: помечаем как temp, отправляем на сервер
+    item.temp = true;
+    delete item._failed;
+    renderThread(target);
+    Api.send(target, item.message, item.mid, item.file)
+      .then(function (data) {
+        if (!data.ok) {
+          item._failed = true;
+          item.temp = false;
+          renderThread(target);
+          textEl.title = 'Не отправлено: ' + (data.error || 'ошибка сервера');
+          return;
+        }
+        const received = data.message || {};
+        item.mid = received.mid || Api.lastMid;
+        item.time = received.time || new Date().toISOString();
+        item.message = received.message !== undefined ? received.message : item.message;
+        item.file = received.file || item.file;
+        delete item.temp;
+        delete item._failed;
+        state.known[target].add(messageKey(item));
+        renderThread(target);
+      })
+      .catch(function () {
+        item._failed = true;
+        item.temp = false;
+        renderThread(target);
+        textEl.title = 'Не отправлено: сеть';
+      });
+  };
 })();
