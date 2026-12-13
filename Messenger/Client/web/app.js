@@ -759,11 +759,16 @@
     attachName.textContent = '';
   }
 
+  function isImageFile(file) {
+    if (file.type && file.type.startsWith('image/')) return true;
+    return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(file.name);
+  }
+
   function showAttachment(file) {
     state.pendingFile = file;
     attachPreview.hidden = false;
     attachName.textContent = file.name + ' · ' + formatSize(file.size);
-    const isImage = file.type && file.type.startsWith('image/');
+    const isImage = isImageFile(file);
     if (isImage) {
       try {
         if (attachImage.src) URL.revokeObjectURL(attachImage.src);
