@@ -124,8 +124,12 @@
     const opts = options || {};
     let queryString = opts.query || '';
     // Добавляем пароль в query GET-запросов для авторизации на сервере
-    if (state.password && method.toUpperCase() === 'GET' && queryString && queryString.indexOf('password=') < 0) {
-      queryString += '&password=' + encodeURIComponent(state.password);
+    if (state.password && method.toUpperCase() === 'GET') {
+      if (queryString && queryString.indexOf('password=') < 0) {
+        queryString += '&password=' + encodeURIComponent(state.password);
+      } else if (!queryString) {
+        queryString = 'password=' + encodeURIComponent(state.password);
+      }
     }
     const url = state.base + path + (queryString ? '?' + queryString : '');
     const headers = {
