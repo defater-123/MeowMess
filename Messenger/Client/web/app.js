@@ -795,6 +795,9 @@
     fileInput.value = '';
     attachPreview.hidden = true;
     attachImage.hidden = true;
+    try {
+      if (attachImage.src) URL.revokeObjectURL(attachImage.src);
+    } catch (e) {}
     attachImage.removeAttribute('src');
     attachName.textContent = '';
   }
@@ -803,7 +806,11 @@
     state.pendingFile = file;
     attachPreview.hidden = false;
     attachName.textContent = file.name + ' · ' + formatSize(file.size);
-    if (file.type && file.type.startsWith('image/')) {
+    const isImage = file.type && file.type.startsWith('image/');
+    if (isImage) {
+      try {
+        if (attachImage.src) URL.revokeObjectURL(attachImage.src);
+      } catch (e) {}
       attachImage.src = URL.createObjectURL(file);
       attachImage.hidden = false;
     } else {
