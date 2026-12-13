@@ -23,6 +23,7 @@ import functools
 import http.server
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -112,14 +113,50 @@ SESSION_FILE = os.path.join(BASE_DIR, "web-session.json")
 # ===========================================================================
 #  Файловый кэш чатов (структура как у сервера)
 # ===========================================================================
-def _atomic_write(path: str, payload: Any) -> None:
-    directory = os.path.dirname(os.path.abspath(path))
-    os.makedirs(directory, exist_ok=True)
-    tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, ensure_ascii=False, indent=2)
-        fh.write("\n")
-    os.replace(tmp, path)
+# Глобальные локи для файловых операций (на пользователя)
+_file_locks: dict[str, threading.Lock] = {}
+_file_locks_lock = threading.Lock()
+
+
+def _get_file_lock(path: str) -> threading.Lock:
+    """Возвращает лок для конкретного файла (на пользователя)."""
+    user_dir = os.path.dirname(os.path.dirname(os.path.abspath(path)))
+    with _file_locks_lock:
+        if user_dir not in _file_locks:
+            _file_locks[user_dir] = threading.Lock()
+        return _file_locks[user_dir]
+
+
+def _atomic_write(path: str, payload: Any, max_retries: int = 5) -> None:
+    """
+    Атомарная запись с retry и file locking.
+    На Windows os.replace может падать если файл занят — делаем retry с backoff.
+    """
+    lock = _get_file_lock(path)
+    with lock:
+        directory = os.path.dirname(os.path.abspath(path))
+        os.makedirs(directory, exist_ok=True)
+        tmp = f"{path}.tmp"
+        
+        for attempt in range(max_retries):
+            try:
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh, ensure_ascii=False, indent=2)
+                    fh.write("\n")
+                os.replace(tmp, path)
+                return
+            except (OSError, PermissionError) as exc:
+                if attempt == max_retries - 1:
+                    raise
+                # Exponential backoff с jitter
+                wait_time = (0.1 * (2 ** attempt)) + (random.random() * 0.05)
+                time.sleep(wait_time)
+                # Попробуем удалить временный файл если он остался
+                try:
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+                except OSError:
+                    pass
 
 
 def _read_json(path: str, default: Any = None) -> Any:
