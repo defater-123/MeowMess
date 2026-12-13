@@ -107,7 +107,7 @@
         state.token = data.token;
         state.user = data.user;
         state.id = data.id || '';
-        state.password = data.password || '';
+        if (data.password) state.password = data.password;
         if (data.base) state.base = normalizeBase(data.base);
         write(STORE_TOKEN, state.token);
         write(STORE_USER, state.user);
