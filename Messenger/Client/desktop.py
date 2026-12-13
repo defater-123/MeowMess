@@ -503,6 +503,7 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 return
 
             try:
+                print(f"[cache] POST {path} user={user} data_keys={list(data.keys())}")
                 # data/groups.json — полная замена групп
                 if path == "/__cache/groups":
                     cm.save_groups(data)
@@ -520,6 +521,7 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 if path == "/__cache/messages/direct/append":
                     peer = data.get("peer")
                     msg = data.get("message")
+                    print(f"[cache] append direct: peer={peer}, msg_keys={list(msg.keys()) if isinstance(msg, dict) else type(msg)}")
                     if peer and msg:
                         cm.append_direct_message(peer, msg)
                     self._send_data({"ok": True})
@@ -529,6 +531,7 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 if path == "/__cache/messages/group/append":
                     name = data.get("name")
                     msg = data.get("message")
+                    print(f"[cache] append group: name={name}, msg_keys={list(msg.keys()) if isinstance(msg, dict) else type(msg)}")
                     if name and msg:
                         cm.append_group_message(name, msg)
                     self._send_data({"ok": True})
