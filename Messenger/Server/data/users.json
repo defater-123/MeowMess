@@ -1,0 +1,22 @@
+{
+  "users": [
+    {
+      "id": "0001",
+      "user": "Mognul",
+      "password": "pbkdf2_sha256$200000$ede576b32bc249c7800ed00b7655f5e7$68ff683964724228a35411ff39002f2b12df55b78cfa8b38c2f5a7e09eb4174f",
+      "created": "2026-12-12T12:00:00+03:00"
+    },
+    {
+      "id": "0002",
+      "user": "sigma",
+      "password": "pbkdf2_sha256$200000$5eebdd82352e17112c2d34bd4e503aba$6abe0cbe0baf7c226cbf0d0f9d9b67cfc2ba4eeba0b899cadbc6b9a5feac373f",
+      "created": "2026-12-12T12:00:01+03:00"
+    },
+    {
+      "id": "0003",
+      "user": "alex",
+      "password": "pbkdf2_sha256$200000$d12c594b3d399b8dfa8e9e94e118a1f8$e1b12aa57850753547a117f261d631b1f4bbd781eab4674c2a2224563eb7be3a",
+      "created": "2026-12-13T13:37:03+12:00"
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "server_name": "MeowMess",
+  "host": "127.0.0.1",
+  "port": 8080,
+  "tunnel": {
+    "enabled": true,
+    "provider": "auto",
+    "providers": [
+      "localtunnel",
+      "serveo",
+      "localhost.run",
+      "tunnelmole",
+      "cloudflare",
+      "pinggy",
+      "ngrok",
+      "bore"
+    ],
+    "require_ru": true,
+    "ru_verified": ["localtunnel"],
+    "localtunnel_subdomain": "meowmess-opak6-2026",
+    "serveo_subdomain": null,
+    "ngrok_authtoken": null,
+    "cloudflared_path": null,
+    "verify": true
+  }
+}

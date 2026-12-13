@@ -1,0 +1,404 @@
+{
+  "groups": [
+    {
+      "id": "g0001",
+      "name": "sigma",
+      "owner": "Mognul",
+      "members": [
+        "Mognul",
+        "sigma"
+      ],
+      "created": "2026-12-12T12:00:02+03:00",
+      "messages": [
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/sigma",
+          "message": "Здаров братиш как дела у меня кайф",
+          "time": "2026-12-12T12:00:03+03:00"
+        }
+      ]
+    },
+    {
+      "id": "g0002",
+      "name": "general",
+      "owner": "system",
+      "members": [
+        "sigma",
+        "Mognul"
+      ],
+      "created": "2026-12-12T21:13:28+12:00",
+      "messages": [
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "ап",
+          "time": "2026-12-12T21:30:06+12:00"
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "???? ?????",
+          "time": "2026-12-12T21:34:57+12:00"
+        },
+        {
+          "user": "sigma",
+          "id": "0002",
+          "password": "***",
+          "message2": "group/general",
+          "message": "???????? ?????????",
+          "time": "2026-12-12T21:35:16+12:00"
+        },
+        {
+          "user": "sigma",
+          "id": "0002",
+          "password": "***",
+          "message2": "group/general",
+          "message": "privet",
+          "time": "2026-12-12T21:36:15+12:00"
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "Gg",
+          "time": "2026-12-12T21:36:38+12:00"
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "Ez",
+          "time": "2026-12-12T21:36:41+12:00"
+        },
+        {
+          "user": "sigma",
+          "id": "0002",
+          "password": "***",
+          "message2": "group/general",
+          "message": "s",
+          "time": "2026-12-12T21:36:46+12:00"
+        },
+        {
+          "user": "sigma",
+          "id": "0002",
+          "password": "***",
+          "message2": "group/general",
+          "message": "Ezzz",
+          "time": "2026-12-12T21:37:06+12:00"
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "ezz",
+          "time": "2026-12-12T21:40:27+12:00"
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "HHss",
+          "time": "2026-12-12T21:48:32+12:00"
+        },
+        {
+          "user": "sigma",
+          "id": "0002",
+          "password": "***",
+          "message2": "group/general",
+          "message": "&&!&!",
+          "time": "2026-12-12T21:48:38+12:00"
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "apsodisdff",
+          "time": "2026-12-12T21:48:43+12:00"
+        },
+        {
+          "user": "sigma",
+          "id": "0002",
+          "password": "***",
+          "message2": "group/general",
+          "message": "dfasdf",
+          "time": "2026-12-12T21:48:53+12:00"
+        },
+        {
+          "user": "sigma",
+          "id": "0002",
+          "password": "***",
+          "message2": "group/general",
+          "message": "jopa",
+          "time": "2026-12-12T21:49:35+12:00"
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "jopa?",
+          "time": "2026-12-12T21:49:41+12:00"
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "hhhsss",
+          "time": "2026-12-12T21:50:00+12:00"
+        },
+        {
+          "user": "sigma",
+          "id": "0002",
+          "password": "***",
+          "message2": "group/general",
+          "message": "sssggg",
+          "time": "2026-12-12T21:50:04+12:00"
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "Privet mir tyt mojno only inglish",
+          "time": "2026-12-12T21:50:17+12:00"
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "ss",
+          "time": "2026-12-13T09:50:01+12:00"
+        },
+        {
+          "user": "sigma",
+          "id": "0002",
+          "password": "***",
+          "message2": "group/general",
+          "message": "asd",
+          "time": "2026-12-13T10:31:07+12:00",
+          "mid": "48ff44d65d8c4634933d680538db77a3"
+        },
+        {
+          "user": "sigma",
+          "id": "0002",
+          "password": "***",
+          "message2": "group/general",
+          "message": "Ggg",
+          "time": "2026-12-13T11:24:07+12:00",
+          "mid": "9eba505ec1744502b9a9f144c69677c6"
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "asdasd",
+          "time": "2026-12-13T11:24:14+12:00",
+          "mid": "d084bf8b067f4bffb17f9f83094e39c4"
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "iiii",
+          "time": "2026-12-13T11:24:22+12:00",
+          "mid": "2fc25380545e4c8790654b1469b02812"
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "тест дублей и обновления",
+          "time": "2026-12-13T13:42:03+12:00",
+          "mid": "web-1797126123387-74b660d6bcd4c"
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "вамивапвап\nшлгоролд\nлгшпо\nлопшр",
+          "time": "2026-12-13T14:17:04+12:00",
+          "mid": "web-1797128224113-7d70f1d1db2078"
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "fff",
+          "time": "2026-12-13T14:50:13+12:00",
+          "mid": "web-1797130213141-c9872197e5fb98",
+          "file": {
+            "id": "8e287c060dbd4b05aa60a35bf7288d2a",
+            "name": "CS16_texture_00015_.png",
+            "size": 408691,
+            "type": "image/png",
+            "image": true
+          }
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "дло",
+          "time": "2026-12-13T15:54:40+12:00",
+          "mid": "web-1797134080415-6520c0852497a"
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "лор",
+          "time": "2026-12-13T15:54:43+12:00",
+          "mid": "web-1797134083587-c6b956e0fb22e8"
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "е",
+          "time": "2026-12-13T16:57:33+12:00",
+          "mid": "web-1797137841388-166bb57b87ade",
+          "file": {
+            "id": "a908dff6b8df49bc9585096d4b9725c7",
+            "name": "sug.png",
+            "size": 1010212,
+            "type": "image/png",
+            "image": true
+          }
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "е",
+          "time": "2026-12-13T16:57:46+12:00",
+          "mid": "web-1797137845767-504f0a4f4c4358",
+          "file": {
+            "id": "5523c7d642474b76a7437adc8c894647",
+            "name": "sug.png",
+            "size": 1010212,
+            "type": "image/png",
+            "image": true
+          }
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "е",
+          "time": "2026-12-13T16:58:21+12:00",
+          "mid": "web-1797137852598-54eaa1b422223",
+          "file": {
+            "id": "be29db2e9e1f4e489d339ad5fca6671d",
+            "name": "sug.png",
+            "size": 1010212,
+            "type": "image/png",
+            "image": true
+          }
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "е",
+          "time": "2026-12-13T16:58:30+12:00",
+          "mid": "web-1797137864096-0b740167934258",
+          "file": {
+            "id": "0ac80dd581ba45df8ca712460856bbde",
+            "name": "sug.png",
+            "size": 1010212,
+            "type": "image/png",
+            "image": true
+          }
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "е",
+          "time": "2026-12-13T16:58:36+12:00",
+          "mid": "web-1797137864545-90988c1e4152c8",
+          "file": {
+            "id": "73aa694221e74e619cf7cfecbde7267d",
+            "name": "sug.png",
+            "size": 1010212,
+            "type": "image/png",
+            "image": true
+          }
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "е",
+          "time": "2026-12-13T16:58:50+12:00",
+          "mid": "web-1797137869310-326dfaf79dc5b8",
+          "file": {
+            "id": "2597dc7d15b1441f9eedad3c42f38b19",
+            "name": "sug.png",
+            "size": 1010212,
+            "type": "image/png",
+            "image": true
+          }
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "е",
+          "time": "2026-12-13T16:58:53+12:00",
+          "mid": "web-1797137878517-72f4a8eed21e1",
+          "file": {
+            "id": "cf5bba94763b46ef876d4039a6a9b9e7",
+            "name": "sug.png",
+            "size": 1010212,
+            "type": "image/png",
+            "image": true
+          }
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/general",
+          "message": "📎 sug.png",
+          "time": "2026-12-13T16:58:58+12:00",
+          "mid": "web-1797137849119-fb9fb66c461268",
+          "file": {
+            "id": "beb4c3e0d60f45d2aa38dcd87772bb36",
+            "name": "sug.png",
+            "size": 1010212,
+            "type": "image/png",
+            "image": true
+          }
+        }
+      ]
+    }
+  ]
+}

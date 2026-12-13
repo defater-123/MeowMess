@@ -1,0 +1,32 @@
+[
+ {
+  "scope": "app",
+  "shape": "app screen",
+  "genre": "playful",
+  "theme": "Piste",
+  "deal": "1/3",
+  "axes": "light/display-condensed/cool",
+  "hero": null,
+  "nav": "none; tabs in the list head",
+  "footer": null,
+  "imagery": "no photographs; initials avatars",
+  "photos": [],
+  "entry": "MeowMess two-pane messenger UI with honest unsent composer",
+  "fingerprint": "two-pane/rule-led/initials/sample-thread/tabs/composer",
+  "sections": [
+   "list pane",
+   "chat pane",
+   "composer"
+  ],
+  "signature": "the group thread with read receipts",
+  "waived": [
+   "39b"
+  ],
+  "answered": [
+   "F25"
+  ],
+  "prompt": "интерфейс мессенджера MeowMess, личные сообщения и группы до 20 человек, портативно в EXE и APK",
+  "date": "2026-12-12",
+  "mode": "build"
+ }
+]

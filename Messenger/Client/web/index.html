@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>MeowMess: сообщения</title>
+  <meta name="description" content="MeowMess: личные сообщения и группы до двадцати человек.">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.3"/><path d="m15.4 15.4 4.4 4.4"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7.5V4m0 3.5h-3.5M20 7.5A8 8 0 1 0 19.6 15"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5m0 0 6-6m-6 6 6 6"/></symbol>
+    <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="M20 11.5 12.4 19a4.6 4.6 0 0 1-6.5-6.5l8-8a3 3 0 0 1 4.3 4.3l-8 8a1.5 1.5 0 0 1-2.1-2.1l7.3-7.3"/></symbol>
+    <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M8.6 14.2a4.4 4.4 0 0 0 6.8 0"/><path d="M9 9.5h.01M15 9.5h.01"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12 20 4l-3.2 16-4.4-6.2L4 12Z"/><path d="m12.4 13.8 7.6-9.8"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="3"/><circle cx="12" cy="13.5" r="3.5"/><path d="M8 7l1.5-2h5L16 7"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/></symbol>
+    <symbol id="i-checks" viewBox="0 0 24 24"><path d="m2 12.5 4 4 7-8"/><path d="m10 12.5 4 4 7-8"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-out" viewBox="0 0 24 24"><path d="M15 4h4v16h-4"/><path d="M10 8l-4 4 4 4M6 12h9"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3m-3 0h6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  </svg>
+
+  <a class="skip" href="#chat">Перейти к переписке</a>
+
+  <!-- Вход и регистрация -->
+  <section class="gate" id="gate" data-gate>
+    <div class="gate__card">
+      <a class="wordmark wordmark--gate" href="#app" aria-label="MeowMess">MeowMess</a>
+      <p class="gate__lead">Войдите в аккаунт, чтобы продолжить переписку.</p>
+
+      <div class="tabs tabs--gate" role="tablist" aria-label="Вход или регистрация">
+        <button class="tab" type="button" role="tab" id="tab-login" aria-selected="true" data-auth-tab="login">Вход</button>
+        <button class="tab" type="button" role="tab" id="tab-register" aria-selected="false" data-auth-tab="register" tabindex="-1">Регистрация</button>
+      </div>
+
+      <form class="gate__form" data-auth-form novalidate>
+        <label class="field">
+          <span class="field__label">Ник</span>
+          <input class="field__input" name="user" type="text" autocomplete="username"
+                 spellcheck="false" placeholder="Mognul" required>
+        </label>
+        <label class="field">
+          <span class="field__label">Пароль</span>
+          <input class="field__input" name="password" type="password" autocomplete="current-password"
+                 placeholder="••••••" required>
+        </label>
+        <label class="field">
+          <span class="field__label">Адрес сервера</span>
+          <input class="field__input" name="api" type="url" spellcheck="false"
+                 placeholder="http://127.0.0.1:8080" data-api-input>
+        </label>
+
+        <p class="gate__error" data-auth-error hidden></p>
+
+        <button class="btn btn--primary-wide" type="submit" data-auth-submit>Войти</button>
+      </form>
+
+      <p class="gate__note" data-auth-note></p>
+    </div>
+  </section>
+
+  <!-- Создание группы -->
+  <div class="modal" data-group-modal hidden>
+    <form class="modal__card" data-group-form novalidate>
+      <h2 class="modal__title">Новая группа</h2>
+      <label class="field">
+        <span class="field__label">Название группы</span>
+        <input class="field__input" name="group" type="text" spellcheck="false"
+               placeholder="general" data-group-input required>
+      </label>
+      <p class="gate__error" data-group-error hidden></p>
+      <div class="modal__row">
+        <button class="btn btn--quiet" type="button" data-group-cancel>Отмена</button>
+        <button class="btn btn--primary-wide" type="submit">Создать</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Настройки группы -->
+  <div class="modal" data-group-settings-modal hidden>
+    <div class="modal__card group-settings" style="max-width: 480px;">
+      <div class="group-settings__header">
+        <div class="group-settings__avatar-wrap">
+          <span class="avatar avatar--large" data-group-settings-avatar aria-hidden="true">—</span>
+          <label class="group-settings__avatar-btn" title="Сменить иконку">
+            <input type="file" accept="image/*" data-group-settings-avatar-input hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg>
+          </label>
+        </div>
+        <div class="group-settings__title-wrap">
+          <input type="text" class="group-settings__name-input" data-group-settings-name placeholder="Название группы" maxlength="64">
+          <span class="group-settings__subtitle" data-group-settings-subtitle></span>
+        </div>
+        <button class="icon-btn" type="button" data-group-settings-close aria-label="Закрыть">
+          <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+
+      <div class="group-settings__section">
+        <h3 class="group-settings__section-title">Участники</h3>
+        <ul class="group-settings__members" data-group-settings-members></ul>
+        <button class="btn btn--quiet btn--small" type="button" data-group-settings-add-member>
+          <svg class="icon icon--tiny" aria-hidden="true"><use href="#i-plus"></use></svg>
+          <span>Добавить участника</span>
+        </button>
+      </div>
+
+      <div class="group-settings__section group-settings__danger-zone">
+        <h3 class="group-settings__section-title">Опасная зона</h3>
+        <button class="btn btn--danger btn--wide" type="button" data-group-settings-delete>
+          <svg class="icon icon--tiny" aria-hidden="true"><use href="#i-close"></use></svg>
+          <span>Удалить группу</span>
+        </button>
+        <p class="group-settings__hint">Это действие необратимо. Все сообщения будут удалены.</p>
+      </div>
+    </div>
+  </div>
+
+  <main class="app" id="app" data-view="list" hidden>
+    <section class="pane pane--list" aria-label="Диалоги">
+      <header class="list-head">
+        <a class="wordmark" href="#app" aria-label="MeowMess, к списку диалогов">MeowMess</a>
+        <div class="head-actions">
+          <button class="account" type="button" data-account title="Выйти">
+            <span class="avatar avatar--mini" data-account-avatar aria-hidden="true">—</span>
+            <span data-account-name>—</span>
+          </button>
+          <button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-pressed="false" aria-label="Включить тёмную тему" title="Тёмная тема">
+            <svg class="icon" aria-hidden="true"><use href="#i-moon"></use></svg>
+          </button>
+          <button class="icon-btn" type="button" data-refresh aria-label="Обновить список" title="Обновить список">
+            <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="list-tools">
+        <form class="search" role="search" data-search-form>
+          <label class="visually-hidden" for="q">Поиск по людям и сообщениям</label>
+          <svg class="icon search__icon" aria-hidden="true"><use href="#i-search"></use></svg>
+          <input id="q" name="q" type="search" autocomplete="off" spellcheck="false" placeholder="Поиск">
+          <button class="icon-btn search__clear" type="button" data-clear-search hidden aria-label="Очистить поиск">
+            <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+          </button>
+        </form>
+        <div class="tabs" role="tablist" aria-label="Разделы">
+          <button class="tab" type="button" role="tab" id="tab-chats" aria-selected="true" aria-controls="panel-list" data-view="chats">Чаты</button>
+          <button class="tab" type="button" role="tab" id="tab-groups" aria-selected="false" aria-controls="panel-list" data-view="groups" tabindex="-1">Группы</button>
+          <button class="tab" type="button" role="tab" id="tab-contacts" aria-selected="false" aria-controls="panel-list" data-view="contacts" tabindex="-1">Контакты</button>
+          <button class="tab tab--add" type="button" data-new-group title="Создать группу" aria-label="Создать группу">
+            <svg class="icon icon--tiny" aria-hidden="true"><use href="#i-plus"></use></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="list-body" id="panel-list" role="tabpanel" aria-labelledby="tab-chats">
+        <div class="list-state" data-list-state="full">
+          <ul class="conv-list" data-conv-list></ul>
+        </div>
+        <div class="list-state" data-list-state="loading" hidden aria-hidden="true">
+          <ul class="skeleton-list" aria-hidden="true">
+            <li><span class="skel-avatar"></span><span class="skel-lines"><span class="skel-line"></span><span class="skel-line skel-line--short"></span></span></li>
+            <li><span class="skel-avatar"></span><span class="skel-lines"><span class="skel-line"></span><span class="skel-line skel-line--short"></span></span></li>
+            <li><span class="skel-avatar"></span><span class="skel-lines"><span class="skel-line"></span><span class="skel-line skel-line--short"></span></span></li>
+            <li><span class="skel-avatar"></span><span class="skel-lines"><span class="skel-line"></span><span class="skel-line skel-line--short"></span></span></li>
+            <li><span class="skel-avatar"></span><span class="skel-lines"><span class="skel-line"></span><span class="skel-line skel-line--short"></span></span></li>
+          </ul>
+        </div>
+        <div class="list-state state" data-list-state="empty" hidden>
+          <p class="state-title">Ничего не найдено</p>
+          <p class="state-line">Попробуйте другое имя или слово из сообщения.</p>
+          <button class="btn btn--quiet" type="button" data-clear-search>Очистить поиск</button>
+        </div>
+        <div class="list-state state" data-list-state="error" hidden>
+          <p class="state-title">Не удалось обновить диалоги</p>
+          <p class="state-line" data-list-error>Сервер не отвечает. Проверьте адрес и подключение.</p>
+          <button class="btn btn--quiet" type="button" data-retry>Повторить</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="pane pane--chat" id="chat" aria-label="Переписка">
+      <header class="chat-head">
+        <div class="chat-head__inner">
+          <button class="icon-btn back-btn" type="button" data-back aria-label="К списку диалогов">
+            <svg class="icon" aria-hidden="true"><use href="#i-back"></use></svg>
+          </button>
+          <div class="chat-head__id" data-chat-head-id>
+            <span class="avatar avatar--head" data-chat-avatar aria-hidden="true">—</span>
+            <div class="chat-head__text">
+              <h1 class="chat-title" data-chat-title>Диалог</h1>
+              <button class="chat-meta" type="button" data-members aria-expanded="false" aria-controls="members">
+                <span data-chat-meta>выберите диалог</span>
+                <svg class="icon icon--tiny" aria-hidden="true"><use href="#i-chevron"></use></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div class="members" id="members" hidden tabindex="0" aria-label="Участники группы">
+        <ul class="members__list" data-members-list></ul>
+      </div>
+
+      <div class="thread" data-thread data-kind="group" role="log" aria-label="Сообщения" aria-live="polite">
+        <div class="thread__inner"></div>
+      </div>
+
+      <form class="composer" data-endpoint="" novalidate data-compose>
+        <label class="visually-hidden" for="message">Сообщение</label>
+        <input id="attach-file" name="attachment" type="file" hidden>
+        <div class="attach-preview" data-attach-preview hidden>
+          <img data-attach-image alt="" hidden>
+          <span class="attach-preview__name" data-attach-name></span>
+          <button class="icon-btn" type="button" data-attach-remove aria-label="Убрать файл">
+            <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+          </button>
+        </div>
+        <div class="voice-recorder" data-voice-recorder hidden>
+          <div class="voice-recorder__visualizer" aria-hidden="true">
+            <span class="voice-bar" style="--delay: 0ms"></span>
+            <span class="voice-bar" style="--delay: 80ms"></span>
+            <span class="voice-bar" style="--delay: 160ms"></span>
+            <span class="voice-bar" style="--delay: 240ms"></span>
+            <span class="voice-bar" style="--delay: 320ms"></span>
+            <span class="voice-bar" style="--delay: 400ms"></span>
+            <span class="voice-bar" style="--delay: 480ms"></span>
+            <span class="voice-bar" style="--delay: 560ms"></span>
+            <span class="voice-bar" style="--delay: 640ms"></span>
+            <span class="voice-bar" style="--delay: 720ms"></span>
+            <span class="voice-bar" style="--delay: 800ms"></span>
+            <span class="voice-bar" style="--delay: 880ms"></span>
+          </div>
+          <div class="voice-recorder__info">
+            <span class="voice-recorder__status">Говорите…</span>
+            <time class="voice-recorder__time" data-record-time>0:00</time>
+          </div>
+          <div class="voice-recorder__actions">
+            <button class="btn btn--ghost" type="button" data-voice-cancel aria-label="Удалить запись">
+              <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+              <span>Удалить</span>
+            </button>
+            <button class="btn btn--primary" type="button" data-voice-stop aria-label="Завершить и отправить">
+              <svg class="icon" aria-hidden="true"><use href="#i-send"></use></svg>
+              <span>Отправить</span>
+            </button>
+          </div>
+        </div>
+        <div class="composer__row">
+          <div class="composer__box" data-composer-box>
+            <button class="icon-btn" type="button" data-action="smile" aria-label="Добавить смайл">
+              <svg class="icon" aria-hidden="true"><use href="#i-smile"></use></svg>
+            </button>
+            <textarea id="message" name="message" rows="1" placeholder="Сообщение"></textarea>
+            <button class="icon-btn" type="button" data-action="attach" aria-label="Прикрепить файл">
+              <svg class="icon" aria-hidden="true"><use href="#i-paperclip"></use></svg>
+            </button>
+            <button class="icon-btn" type="button" data-action="voice" aria-label="Записать голосовое" title="Голосовое сообщение">
+              <svg class="icon" aria-hidden="true"><use href="#i-mic"></use></svg>
+            </button>
+          </div>
+          <button class="btn btn--primary" type="submit" data-send aria-label="Отправить" title="Отправить">
+            <svg class="icon" aria-hidden="true"><use href="#i-send"></use></svg>
+          </button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <script src="./api.js" defer></script>
+  <script src="./app.js" defer></script>
+</body>
+</html>

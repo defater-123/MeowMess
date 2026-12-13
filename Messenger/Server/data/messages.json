@@ -1,0 +1,173 @@
+{
+  "direct": {
+    "mognul|sigma": [
+      {
+        "user": "Mognul",
+        "id": "0001",
+        "password": "***",
+        "message2": "user/sigma",
+        "message": "Здаров братиш как дела у меня кайф",
+        "time": "2026-12-12T12:00:03+03:00"
+      }
+    ],
+    "alex|mognul": [
+      {
+        "user": "alex",
+        "id": "0003",
+        "password": "***",
+        "message2": "user/Mognul",
+        "message": "dfgdg",
+        "time": "2026-12-13T13:37:42+12:00",
+        "mid": "web-1797125861301-ed1145852939f"
+      },
+      {
+        "user": "Mognul",
+        "id": "0001",
+        "password": "***",
+        "message2": "user/alex",
+        "message": "tert",
+        "time": "2026-12-13T13:37:59+12:00",
+        "mid": "web-1797125879822-bbeb60e4bc629"
+      },
+      {
+        "user": "alex",
+        "id": "0003",
+        "password": "***",
+        "message2": "user/Mognul",
+        "message": "gfh",
+        "time": "2026-12-13T13:38:24+12:00",
+        "mid": "web-1797125903574-daf9bb6b9ffb08"
+      },
+      {
+        "user": "alex",
+        "id": "0003",
+        "password": "***",
+        "message2": "user/Mognul",
+        "message": "приветик",
+        "time": "2026-12-13T14:54:31+12:00",
+        "mid": "web-1797130470430-ef6aa52900076"
+      },
+      {
+        "user": "alex",
+        "id": "0003",
+        "password": "***",
+        "message2": "user/Mognul",
+        "message": "как дела",
+        "time": "2026-12-13T14:54:42+12:00",
+        "mid": "web-1797130481902-ff37727aaa3fa"
+      },
+      {
+        "user": "Mognul",
+        "id": "0001",
+        "password": "***",
+        "message2": "user/alex",
+        "message": "ыв",
+        "time": "2026-12-13T14:54:49+12:00",
+        "mid": "web-1797130489762-a7f86bba86e608",
+        "file": {
+          "id": "d9836640d5ff45079806dc90bdfb5db0",
+          "name": "CS16_texture_00015_.png",
+          "size": 408691,
+          "type": "image/png",
+          "image": true
+        }
+      },
+      {
+        "user": "Mognul",
+        "id": "0001",
+        "password": "***",
+        "message2": "user/alex",
+        "message": "📎 .dz.pdf",
+        "time": "2026-12-13T15:35:16+12:00",
+        "mid": "web-1797132916376-71b4cc55f44298",
+        "file": {
+          "id": "eedefb20ae634e2fa317cf779dc4c5ce",
+          "name": "dz.pdf",
+          "size": 262612,
+          "type": "application/pdf",
+          "image": false
+        }
+      },
+      {
+        "user": "Mognul",
+        "id": "0001",
+        "password": "***",
+        "message2": "user/alex",
+        "message": "📎 voice-1797134298082.webm",
+        "time": "2026-12-13T15:58:20+12:00",
+        "mid": "web-1797134300309-6a0316c93425f8",
+        "file": {
+          "id": "9ea574aca5bf4e68b9211f1d3f5a59f4",
+          "name": "voice-1797134298082.webm",
+          "size": 38281,
+          "type": "audio/webm",
+          "image": false
+        }
+      },
+      {
+        "user": "Mognul",
+        "id": "0001",
+        "password": "***",
+        "message2": "user/alex",
+        "message": "е",
+        "time": "2026-12-13T16:59:05+12:00",
+        "mid": "web-1797137893227-c4b5ac2e781518",
+        "file": {
+          "id": "e41422ca08d14c118dd8ad0fb7be1057",
+          "name": "sug.png",
+          "size": 1010212,
+          "type": "image/png",
+          "image": true
+        }
+      },
+      {
+        "user": "Mognul",
+        "id": "0001",
+        "password": "***",
+        "message2": "user/alex",
+        "message": "е",
+        "time": "2026-12-13T16:59:10+12:00",
+        "mid": "web-1797137894087-cd4b25cb8488e8",
+        "file": {
+          "id": "6da6418cd25c42cba2bfb5c40b63406c",
+          "name": "sug.png",
+          "size": 1010212,
+          "type": "image/png",
+          "image": true
+        }
+      },
+      {
+        "user": "Mognul",
+        "id": "0001",
+        "password": "***",
+        "message2": "user/alex",
+        "message": "е",
+        "time": "2026-12-13T16:59:16+12:00",
+        "mid": "web-1797137897435-f3d1f7656e1db8",
+        "file": {
+          "id": "02d6e620fd3549e0aefc7884a3d152b5",
+          "name": "sug.png",
+          "size": 1010212,
+          "type": "image/png",
+          "image": true
+        }
+      },
+      {
+        "user": "Mognul",
+        "id": "0001",
+        "password": "***",
+        "message2": "user/alex",
+        "message": "е",
+        "time": "2026-12-13T16:59:20+12:00",
+        "mid": "web-1797137900749-9c47edf8f6e068",
+        "file": {
+          "id": "620a9dd47182455f92ca9ece995dea16",
+          "name": "sug.png",
+          "size": 1010212,
+          "type": "image/png",
+          "image": true
+        }
+      }
+    ]
+  }
+}

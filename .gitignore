@@ -1,0 +1,38 @@
+# Build outputs
+dist/
+build/
+*.spec
+__pycache__/
+*.pyc
+
+# Python
+.venv/
+venv/
+.env
+*.egg-info/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+meowmess-launcher.log
+
+# Local cache (optional - uncomment to ignore)
+# %LOCALAPPDATA%\MeowMess\chats\
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Temporary files
+*.tmp
+*.temp
