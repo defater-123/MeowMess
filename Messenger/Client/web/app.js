@@ -500,23 +500,28 @@
 
     renderList();
 
-    // 1. Загрузка сообщений из файлового кэша
+    // 1. Загрузка сообщений из кэша localStorage (мгновенно)
+    const hadCache = !!state.threads[target] && state.threads[target].length > 0;
     await loadMessagesFromCache(target);
     renderThread(target);
 
-    // 2. Фоновая загрузка с сервера
-    threadState('loading', '');
+    // 2. Фоновая загрузка с сервера — не стираем кэш, не показываем спиннер,
+    // если уже есть что показать. Новые сообщения добавляются через appendMessage
+    // с автоматической дедупликацией.
     const data = await Api.history(target, 100);
     if (state.target !== target) return;
     if (!data.ok) {
-      // Оставляем кэш, просто показываем ошибку незаметно
       console.warn('[history] failed:', data.detail || data.error);
       return;
     }
-    state.threads[target] = [];
-    state.known[target] = new Set();
-    (data.messages || []).forEach(function (item) { appendMessage(target, item); });
-    renderThread(target);
+    const serverMessages = data.messages || [];
+    let added = 0;
+    serverMessages.forEach(function (item) {
+      if (appendMessage(target, item)) added += 1;
+    });
+    if (added > 0 || !hadCache) {
+      renderThread(target);
+    }
     await saveMessagesToCache(target);
     debounceSave();
 
