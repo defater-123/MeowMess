@@ -497,88 +497,95 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
 
             try:
                 data = self._parse_json_body()
-            except Exception:
+            except Exception as exc:
+                print(f"[cache] JSON parse error: {exc}")
                 self._send_data({"ok": False, "error": "invalid json"}, 400)
                 return
 
-            # data/groups.json — полная замена групп
-            if path == "/__cache/groups":
-                cm.save_groups(data)
-                cm.save_meta()
-                self._send_data({"ok": True})
+            try:
+                # data/groups.json — полная замена групп
+                if path == "/__cache/groups":
+                    cm.save_groups(data)
+                    cm.save_meta()
+                    self._send_data({"ok": True})
+                    return
+
+                # data/messages.json — полная замена прямых сообщений
+                if path == "/__cache/messages":
+                    cm.save_all_direct(data)
+                    self._send_data({"ok": True})
+                    return
+
+                # data/messages.json — добавить одно сообщение в ЛС
+                if path == "/__cache/messages/direct/append":
+                    peer = data.get("peer")
+                    msg = data.get("message")
+                    if peer and msg:
+                        cm.append_direct_message(peer, msg)
+                    self._send_data({"ok": True})
+                    return
+
+                # data/groups.json — добавить одно сообщение в группу
+                if path == "/__cache/messages/group/append":
+                    name = data.get("name")
+                    msg = data.get("message")
+                    if name and msg:
+                        cm.append_group_message(name, msg)
+                    self._send_data({"ok": True})
+                    return
+
+                # files/index.json
+                if path == "/__cache/files":
+                    cm.save_files_index(data)
+                    self._send_data({"ok": True})
+                    return
+
+                if path == "/__cache/known":
+                    cm.save_known(data)
+                    self._send_data({"ok": True})
+                    return
+
+                # compat: старый dialogs API
+                if path == "/__cache/dialogs":
+                    cm.save_dialogs(data)
+                    cm.save_meta()
+                    self._send_data({"ok": True})
+                    return
+
+                if path.startswith("/__cache/messages/direct/"):
+                    peer = path.split("/__cache/messages/direct/")[1]
+                    # Старый API: полная замена сообщений peer
+                    all_direct = cm.load_all_direct()
+                    all_direct[_conv_key(user, peer)] = data
+                    cm.save_all_direct(all_direct)
+                    self._send_data({"ok": True})
+                    return
+
+                if path.startswith("/__cache/messages/group/"):
+                    name = path.split("/__cache/messages/group/")[1]
+                    # Старый API: полная замена сообщений группы
+                    groups = cm.load_groups()
+                    for g in groups:
+                        if g.get("name") == name:
+                            g["messages"] = data
+                            break
+                    cm.save_groups(groups)
+                    self._send_data({"ok": True})
+                    return
+
+                if path == "/__cache/clear":
+                    cm.clear()
+                    _cache_manager = None
+                    self._send_data({"ok": True})
+                    return
+
+                self._send_data({"ok": False, "error": "not found"}, 404)
                 return
 
-            # data/messages.json — полная замена прямых сообщений
-            if path == "/__cache/messages":
-                cm.save_all_direct(data)
-                self._send_data({"ok": True})
+            except Exception as exc:
+                print(f"[cache] handler error: {exc}")
+                self._send_data({"ok": False, "error": "internal error"}, 500)
                 return
-
-            # data/messages.json — добавить одно сообщение в ЛС
-            if path == "/__cache/messages/direct/append":
-                peer = data.get("peer")
-                msg = data.get("message")
-                if peer and msg:
-                    cm.append_direct_message(peer, msg)
-                self._send_data({"ok": True})
-                return
-
-            # data/groups.json — добавить одно сообщение в группу
-            if path == "/__cache/messages/group/append":
-                name = data.get("name")
-                msg = data.get("message")
-                if name and msg:
-                    cm.append_group_message(name, msg)
-                self._send_data({"ok": True})
-                return
-
-            # files/index.json
-            if path == "/__cache/files":
-                cm.save_files_index(data)
-                self._send_data({"ok": True})
-                return
-
-            if path == "/__cache/known":
-                cm.save_known(data)
-                self._send_data({"ok": True})
-                return
-
-            # compat: старый dialogs API
-            if path == "/__cache/dialogs":
-                cm.save_dialogs(data)
-                cm.save_meta()
-                self._send_data({"ok": True})
-                return
-
-            if path.startswith("/__cache/messages/direct/"):
-                peer = path.split("/__cache/messages/direct/")[1]
-                # Старый API: полная замена сообщений peer
-                all_direct = cm.load_all_direct()
-                all_direct[_conv_key(user, peer)] = data
-                cm.save_all_direct(all_direct)
-                self._send_data({"ok": True})
-                return
-
-            if path.startswith("/__cache/messages/group/"):
-                name = path.split("/__cache/messages/group/")[1]
-                # Старый API: полная замена сообщений группы
-                groups = cm.load_groups()
-                for g in groups:
-                    if g.get("name") == name:
-                        g["messages"] = data
-                        break
-                cm.save_groups(groups)
-                self._send_data({"ok": True})
-                return
-
-            if path == "/__cache/clear":
-                cm.clear()
-                _cache_manager = None
-                self._send_data({"ok": True})
-                return
-
-            self._send_data({"ok": False, "error": "not found"}, 404)
-            return
 
         super().do_POST()
 
