@@ -1070,28 +1070,44 @@
     }
   }
 
-  function clearGroupHistory(name) {
+  async function clearGroupHistory(name) {
     if (confirm('Очистить историю группы "' + name + '"?')) {
       // Очищаем локальный кэш
       const target = 'group/' + name;
       state.threads[target] = [];
       state.known[target] = new Set();
       renderThread(target);
-      saveMessagesToCache(target);
+      await saveMessagesToCache(target);
       debounceSave();
-      // TODO: API для очистки на сервере
+      // Очистка на сервере
+      try {
+        const data = await Api.clearGroupHistory(name);
+        if (!data.ok) {
+          console.warn('[clearGroupHistory] server error:', data.error, data.detail);
+        }
+      } catch (e) {
+        console.warn('[clearGroupHistory] failed:', e);
+      }
     }
   }
 
-  function clearDirectHistory(peer) {
+  async function clearDirectHistory(peer) {
     if (confirm('Очистить историю с ' + peer + '?')) {
       const target = 'user/' + peer;
       state.threads[target] = [];
       state.known[target] = new Set();
       renderThread(target);
-      saveMessagesToCache(target);
+      await saveMessagesToCache(target);
       debounceSave();
-      // TODO: API для очистки на сервере
+      // Очистка на сервере
+      try {
+        const data = await Api.clearDirectHistory(peer);
+        if (!data.ok) {
+          console.warn('[clearDirectHistory] server error:', data.error, data.detail);
+        }
+      } catch (e) {
+        console.warn('[clearDirectHistory] failed:', e);
+      }
     }
   }
 

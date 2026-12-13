@@ -480,6 +480,33 @@ class App:
             self.groups.save()
         return True, {"ok": True}
 
+    def group_clear_history(self, user: Dict[str, Any], name: str) -> Tuple[bool, Dict[str, Any]]:
+        """Очищает историю сообщений группы (только для участников)."""
+        with self._lock:
+            group = self.find_group(name)
+            if not group:
+                return False, {"error": "group_not_found", "detail": f"группа {name} не существует"}
+            # Проверяем, что пользователь участник группы
+            members = group.get("members", [])
+            if self._key(user["user"]) not in [self._key(m) for m in members]:
+                return False, {"error": "not_member", "detail": "вы не состоите в этой группе"}
+            group["messages"] = []
+            self.groups.save()
+        return True, {"ok": True}
+
+    def direct_clear_history(self, user: Dict[str, Any], peer: str) -> Tuple[bool, Dict[str, Any]]:
+        """Очищает историю личной переписки."""
+        other = self.find_user(peer)
+        if not other:
+            return False, {"error": "user_not_found", "detail": f"пользователь {peer} не найден"}
+        key = "|".join(sorted([self._key(user["user"]), self._key(other["user"])]))
+        with self._lock:
+            bucket = self.messages.data.get("direct", {})
+            if key in bucket:
+                bucket[key] = []
+                self.messages.save()
+        return True, {"ok": True}
+
     def group_list(self, user: Dict[str, Any]) -> Dict[str, Any]:
         mine = []
         for group in self.groups.data.get("groups", []):
@@ -918,6 +945,11 @@ class Handler(BaseHTTPRequestHandler):
             ok, result = self.app.group_remove_member(record, name, peer)
         elif action == "delete":
             ok, result = self.app.group_delete(record, name)
+        elif action == "clear_history":
+            ok, result = self.app.group_clear_history(record, name)
+        elif action == "direct_clear_history":
+            peer = str(body.get("peer") or "")
+            ok, result = self.app.direct_clear_history(record, peer)
         else:
             return self._send_json({"ok": False, "error": "unknown_action", "detail": action}, 400)
         self._send_json(result, 200 if ok else 400)

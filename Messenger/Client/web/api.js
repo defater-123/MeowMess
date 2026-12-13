@@ -334,6 +334,14 @@
 
     deleteGroup: function (name) {
       return request('POST', '/api/group/delete', { body: { group: name } });
+    },
+
+    clearGroupHistory: function (name) {
+      return request('POST', '/api/group/clear_history', { body: { group: name } });
+    },
+
+    clearDirectHistory: function (peer) {
+      return request('POST', '/api/group/direct_clear_history', { body: { peer: peer } });
     }
   };
 
