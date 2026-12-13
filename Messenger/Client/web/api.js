@@ -9,6 +9,7 @@
   const STORE_TOKEN = 'meowmess-token';
   const STORE_USER = 'meowmess-user';
   const STORE_ID = 'meowmess-id';
+  const STORE_PASSWORD = 'meowmess-password';
 
   const DEFAULT_API = 'http://127.0.0.1:8080';
   const PUBLIC_API = 'https://meowmess-opak6-2026.loca.lt';
@@ -38,7 +39,8 @@
     base: normalizeBase(read(STORE_API, DEFAULT_API)),
     token: read(STORE_TOKEN, ''),
     user: read(STORE_USER, ''),
-    id: read(STORE_ID, '')
+    id: read(STORE_ID, ''),
+    password: read(STORE_PASSWORD, '')
   };
 
   // Настольное приложение открывает страницу как ?api=http://127.0.0.1:8080 —
@@ -92,7 +94,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: state.token, user: state.user,
-                               id: state.id, base: state.base })
+                               id: state.id, base: state.base, password: state.password })
       });
     } catch (e) { /* страница открыта не через desktop.py — не страшно */ }
   }
@@ -105,10 +107,12 @@
         state.token = data.token;
         state.user = data.user;
         state.id = data.id || '';
+        state.password = data.password || '';
         if (data.base) state.base = normalizeBase(data.base);
         write(STORE_TOKEN, state.token);
         write(STORE_USER, state.user);
         write(STORE_ID, state.id);
+        write(STORE_PASSWORD, state.password);
         write(STORE_API, state.base);
         return true;
       }
@@ -118,7 +122,12 @@
 
   async function request(method, path, options) {
     const opts = options || {};
-    const url = state.base + path + (opts.query ? '?' + opts.query : '');
+    let queryString = opts.query || '';
+    // Добавляем пароль в query GET-запросов для авторизации на сервере
+    if (state.password && method.toUpperCase() === 'GET' && queryString && queryString.indexOf('password=') < 0) {
+      queryString += '&password=' + encodeURIComponent(state.password);
+    }
+    const url = state.base + path + (queryString ? '?' + queryString : '');
     const headers = {
       'Accept': 'application/json',
       // Иначе localtunnel покажет браузеру свою заглушку вместо ответа сервера.
@@ -129,7 +138,12 @@
     let body;
     if (opts.body) {
       headers['Content-Type'] = 'application/json';
-      body = JSON.stringify(opts.body);
+      // Добавляем пароль в тело POST-запроса для авторизации на сервере
+      const bodyData = { ...opts.body };
+      if (state.password && bodyData.password === undefined) {
+        bodyData.password = state.password;
+      }
+      body = JSON.stringify(bodyData);
     }
     if (opts.auth !== false && state.token) {
       headers.Authorization = 'Bearer ' + state.token;
@@ -214,9 +228,11 @@
         state.token = data.token;
         state.user = data.user || user;
         state.id = data.id || '';
+        state.password = password;
         write(STORE_TOKEN, state.token);
         write(STORE_USER, state.user);
         write(STORE_ID, state.id);
+        write(STORE_PASSWORD, state.password);
         saveSession();
       }
       return data;
@@ -236,8 +252,10 @@
 
     logout: function () {
       state.token = '';
+      state.password = '';
       saveSession();
       write(STORE_TOKEN, '');
+      write(STORE_PASSWORD, '');
     },
 
     dialogs: function () { return request('GET', '/api/dialogs'); },

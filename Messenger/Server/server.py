@@ -211,8 +211,7 @@ class App:
                 record = self.find_user(resolved)
                 if record:
                     return True, record, ""
-            if not password:
-                return False, None, "invalid_token"
+            # Токен передан но невалидный — пробуем авторизоваться по паролю ниже
 
         record = self.find_user(user or "")
         if not record:
