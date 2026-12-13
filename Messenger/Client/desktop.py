@@ -118,6 +118,13 @@ _file_locks: dict[str, threading.Lock] = {}
 _file_locks_lock = threading.Lock()
 
 
+def _safe_keys(obj: Any) -> list[str]:
+    """Безопасно получить ключи объекта (только для dict)."""
+    if isinstance(obj, dict):
+        return list(obj.keys())
+    return []
+
+
 def _get_file_lock(path: str) -> threading.Lock:
     """Возвращает лок для конкретного файла (на пользователя)."""
     user_dir = os.path.dirname(os.path.dirname(os.path.abspath(path)))
@@ -467,17 +474,25 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_data({"ok": True, "data": cm.load_all_direct()})
                 return
 
-            # data/messages.json для конкретного peer
-            if path.startswith("/__cache/messages/direct/"):
+            # data/messages.json для конкретного peer — GET
+            if path.startswith("/__cache/messages/direct/") and self.command == "GET":
                 peer = path.split("/__cache/messages/direct/")[1]
-                self._send_data({"ok": True, "data": cm.load_direct(peer)})
+                try:
+                    self._send_data({"ok": True, "data": cm.load_direct(peer)})
+                except Exception as exc:
+                    log_line(f"[cache] GET direct messages error: {exc}")
+                    self._send_data({"ok": False, "error": "internal error"}, 500)
                 return
 
-            # data/groups.json для конкретной группы (только messages)
-            if path.startswith("/__cache/messages/group/"):
+            # data/groups.json для конкретной группы (только messages) — GET
+            if path.startswith("/__cache/messages/group/") and self.command == "GET":
                 name = path.split("/__cache/messages/group/")[1]
-                g = cm.get_group(name)
-                self._send_data({"ok": True, "data": g.get("messages", []) if g else []})
+                try:
+                    g = cm.get_group(name)
+                    self._send_data({"ok": True, "data": g.get("messages", []) if g else []})
+                except Exception as exc:
+                    log_line(f"[cache] GET group messages error: {exc}")
+                    self._send_data({"ok": False, "error": "internal error"}, 500)
                 return
 
             # chat/ — текстовые логи
@@ -540,7 +555,7 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 return
 
             try:
-                log_line(f"[cache] POST {path} user={user} data_keys={list(data.keys())}")
+                log_line(f"[cache] POST {path} user={user} data_keys={_safe_keys(data)}")
                 # data/groups.json — полная замена групп
                 if path == "/__cache/groups":
                     cm.save_groups(data)
@@ -558,7 +573,7 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 if path == "/__cache/messages/direct/append":
                     peer = data.get("peer")
                     msg = data.get("message")
-                    log_line(f"[cache] append direct: peer={peer}, msg_keys={list(msg.keys()) if isinstance(msg, dict) else type(msg)}")
+                    log_line(f"[cache] append direct: peer={peer}, msg_keys={_safe_keys(msg)}")
                     if peer and msg:
                         cm.append_direct_message(peer, msg)
                     self._send_data({"ok": True})
@@ -568,7 +583,7 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 if path == "/__cache/messages/group/append":
                     name = data.get("name")
                     msg = data.get("message")
-                    log_line(f"[cache] append group: name={name}, msg_keys={list(msg.keys()) if isinstance(msg, dict) else type(msg)}")
+                    log_line(f"[cache] append group: name={name}, msg_keys={_safe_keys(msg)}")
                     if name and msg:
                         cm.append_group_message(name, msg)
                     self._send_data({"ok": True})
@@ -592,25 +607,45 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                     self._send_data({"ok": True})
                     return
 
-                if path.startswith("/__cache/messages/direct/"):
+                # Старый API: полная замена сообщений peer — POST
+                if path.startswith("/__cache/messages/direct/") and self.command == "POST":
                     peer = path.split("/__cache/messages/direct/")[1]
-                    # Старый API: полная замена сообщений peer
-                    all_direct = cm.load_all_direct()
-                    all_direct[_conv_key(user, peer)] = data
-                    cm.save_all_direct(all_direct)
-                    self._send_data({"ok": True})
+                    try:
+                        if isinstance(data, list):
+                            messages = data
+                        elif isinstance(data, dict) and "messages" in data:
+                            messages = data["messages"]
+                        else:
+                            messages = []
+                        all_direct = cm.load_all_direct()
+                        all_direct[_conv_key(user, peer)] = messages
+                        cm.save_all_direct(all_direct)
+                        self._send_data({"ok": True})
+                    except Exception as exc:
+                        log_line(f"[cache] POST direct messages replace error: {exc}")
+                        self._send_data({"ok": False, "error": "internal error"}, 500)
                     return
 
-                if path.startswith("/__cache/messages/group/"):
+                # Старый API: полная замена сообщений группы — POST
+                if path.startswith("/__cache/messages/group/") and self.command == "POST":
                     name = path.split("/__cache/messages/group/")[1]
-                    # Старый API: полная замена сообщений группы
-                    groups = cm.load_groups()
-                    for g in groups:
-                        if g.get("name") == name:
-                            g["messages"] = data
-                            break
-                    cm.save_groups(groups)
-                    self._send_data({"ok": True})
+                    try:
+                        if isinstance(data, list):
+                            messages = data
+                        elif isinstance(data, dict) and "messages" in data:
+                            messages = data["messages"]
+                        else:
+                            messages = []
+                        groups = cm.load_groups()
+                        for g in groups:
+                            if g.get("name") == name:
+                                g["messages"] = messages
+                                break
+                        cm.save_groups(groups)
+                        self._send_data({"ok": True})
+                    except Exception as exc:
+                        log_line(f"[cache] POST group messages replace error: {exc}")
+                        self._send_data({"ok": False, "error": "internal error"}, 500)
                     return
 
                 if path == "/__cache/clear":

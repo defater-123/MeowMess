@@ -17,6 +17,38 @@
           "message2": "group/sigma",
           "message": "Здаров братиш как дела у меня кайф",
           "time": "2026-12-12T12:00:03+03:00"
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/sigma",
+          "message": "📎 1a7a8bfcf6ae11f180baaee2d8f67699.jpg",
+          "time": "2026-12-13T17:36:38+12:00",
+          "mid": "web-1797140197755-a85651ab7132f",
+          "file": {
+            "id": "2067fdc0dcbc4603bc6df6231b8cbd7b",
+            "name": "1a7a8bfcf6ae11f180baaee2d8f67699.jpg",
+            "size": 53615,
+            "type": "image/jpeg",
+            "image": true
+          }
+        },
+        {
+          "user": "Mognul",
+          "id": "0001",
+          "password": "***",
+          "message2": "group/sigma",
+          "message": "апр",
+          "time": "2026-12-13T17:36:49+12:00",
+          "mid": "web-1797140199556-8ef9ffc0c7b0f8",
+          "file": {
+            "id": "4114cfb34ab14dd19142afebf396eafe",
+            "name": "1a7a8bfcf6ae11f180baaee2d8f67699.jpg",
+            "size": 53615,
+            "type": "image/jpeg",
+            "image": true
+          }
         }
       ]
     },
