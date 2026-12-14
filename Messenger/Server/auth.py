@@ -17,9 +17,13 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 import secrets
+import threading
 import time
 from typing import Dict, Optional
+
+from storage import read_json_file, write_json_file
 
 ALGO = "pbkdf2_sha256"
 ITERATIONS = 200_000
@@ -76,34 +80,95 @@ def verify_prehashed(candidate_hash: str, stored: str) -> bool:
 
 
 class SessionStore:
-    """Простые in-memory сессии: token -> (user, ttl)."""
+    """Сессии token -> (user, ttl), сохраняемые в JSON-файле.
 
-    def __init__(self, ttl: int = SESSION_TTL) -> None:
+    Хранение на диске нужно, чтобы вход клиента не слетал после перезапуска
+    сервера. Пароли при этом по-прежнему не сохраняются: клиент держит только
+    bearer-токен, который можно отозвать и у которого есть срок действия.
+    """
+
+    def __init__(self, ttl: int = SESSION_TTL, path: Optional[str] = None) -> None:
         self._sessions: Dict[str, tuple] = {}
         self._ttl = ttl
+        self._path = path
+        self._lock = threading.RLock()
+        self._load()
+
+    def _load(self) -> None:
+        if not self._path:
+            return
+        payload = read_json_file(self._path, {}) or {}
+        raw = payload.get("sessions", {}) if isinstance(payload, dict) else {}
+        if not isinstance(raw, dict):
+            return
+        now = time.time()
+        with self._lock:
+            for token, entry in raw.items():
+                try:
+                    user = str(entry[0])
+                    expires = float(entry[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if user and expires > now:
+                    self._sessions[str(token)] = (user, expires)
+
+    def _save(self) -> None:
+        if not self._path:
+            return
+        payload = {
+            "version": 1,
+            "sessions": {
+                token: [user, expires]
+                for token, (user, expires) in self._sessions.items()
+            },
+        }
+        write_json_file(self._path, payload)
+        try:
+            # На POSIX токены не должны быть доступны другим пользователям.
+            os.chmod(self._path, 0o600)
+        except OSError:
+            pass
 
     def issue(self, user: str) -> str:
         token = secrets.token_urlsafe(32)
-        self._sessions[token] = (user, time.time() + self._ttl)
+        with self._lock:
+            now = time.time()
+            expired = [key for key, (_, expires) in self._sessions.items() if expires < now]
+            for key in expired:
+                self._sessions.pop(key, None)
+            self._sessions[token] = (str(user), now + self._ttl)
+            self._save()
         return token
 
     def resolve(self, token: str) -> Optional[str]:
         if not token:
             return None
-        entry = self._sessions.get(token)
-        if not entry:
-            return None
-        user, expires = entry
-        if expires < time.time():
-            self._sessions.pop(token, None)
-            return None
-        return user
+        with self._lock:
+            entry = self._sessions.get(token)
+            if not entry:
+                return None
+            user, expires = entry
+            if expires < time.time():
+                self._sessions.pop(token, None)
+                self._save()
+                return None
+            return user
 
     def revoke(self, token: str) -> None:
-        self._sessions.pop(token, None)
+        if not token:
+            return
+        with self._lock:
+            if self._sessions.pop(token, None) is not None:
+                self._save()
 
     def cleanup(self) -> None:
         now = time.time()
-        for token, (_, expires) in list(self._sessions.items()):
-            if expires < now:
+        with self._lock:
+            expired = [
+                token for token, (_, expires) in self._sessions.items()
+                if expires < now
+            ]
+            for token in expired:
                 self._sessions.pop(token, None)
+            if expired:
+                self._save()

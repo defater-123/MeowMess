@@ -410,6 +410,14 @@ class TunnelManager:
         self.active: Optional[TunnelProcess] = None
         self._stop = threading.Event()
 
+    def stop(self) -> None:
+        """Останавливает менеджер и дочерний процесс туннеля."""
+        self._stop.set()
+        active = self.active
+        if active is not None:
+            active.kill()
+        self.active = None
+
     def _provider_order(self) -> List[Provider]:
         wanted = str(self.tunnel_cfg.get("provider", "auto")).lower()
         by_name = {p.name: p for p in self.providers}

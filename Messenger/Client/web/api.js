@@ -9,7 +9,7 @@
   const STORE_TOKEN = 'meowmess-token';
   const STORE_USER = 'meowmess-user';
   const STORE_ID = 'meowmess-id';
-  const STORE_PASSWORD = 'meowmess-password';
+  const LEGACY_PASSWORD_KEY = 'meowmess-password';
 
   const DEFAULT_API = 'http://127.0.0.1:8080';
   const PUBLIC_API = 'https://meowmess-opak6-2026.loca.lt';
@@ -28,6 +28,10 @@
     } catch (e) { /* приватный режим — просто не сохраняем */ }
   }
 
+  // Старые версии сохраняли пароль в localStorage. Удаляем его сразу,
+  // чтобы после обновления секрет не оставался в профиле браузера.
+  try { localStorage.removeItem(LEGACY_PASSWORD_KEY); } catch (e) {}
+
   function normalizeBase(url) {
     let base = String(url || '').trim();
     if (!base) base = DEFAULT_API;
@@ -35,13 +39,22 @@
     return base.replace(/\/+$/, '');
   }
 
+  const configuredBase = read(STORE_API, '');
   const state = {
-    base: normalizeBase(read(STORE_API, DEFAULT_API)),
+    base: normalizeBase(configuredBase || DEFAULT_API),
     token: read(STORE_TOKEN, ''),
     user: read(STORE_USER, ''),
-    id: read(STORE_ID, ''),
-    password: read(STORE_PASSWORD, '')
+    id: read(STORE_ID, '')
   };
+
+  function clearAuthState() {
+    state.token = '';
+    state.user = '';
+    state.id = '';
+    write(STORE_TOKEN, '');
+    write(STORE_USER, '');
+    write(STORE_ID, '');
+  }
 
   // Настольное приложение открывает страницу как ?api=http://127.0.0.1:8080 —
   // адрес из ссылки важнее сохранённого.
@@ -50,7 +63,13 @@
     try {
       const fromParams = new URLSearchParams(window.location.search).get('api');
       if (fromParams) {
-        state.base = normalizeBase(fromParams);
+        const requested = normalizeBase(fromParams);
+        if (requested !== state.base) {
+          // Токен сохранён для другого сервера. Восстановить подходящий
+          // токен можно из desktop-сессии, но старый localStorage-токен нельзя.
+          clearAuthState();
+        }
+        state.base = requested;
         write(STORE_API, state.base);
         fromUrl = true;
       }
@@ -61,6 +80,15 @@
   // публичный. Клиенту не нужно знать, в какой сети он находится.
   async function detect() {
     if (fromUrl) return state.base;
+    // Пользовательский адрес из прошлой сессии важнее автоопределения.
+    // Стандартный локальный адрес проверяем, чтобы переключиться на публичный,
+    // если локального сервера нет.
+    const saved = normalizeBase(configuredBase);
+    if (saved && saved !== DEFAULT_API) {
+      state.base = saved;
+      write(STORE_API, state.base);
+      return state.base;
+    }
     try {
       const controller = new AbortController();
       const timer = setTimeout(function () { controller.abort(); }, 1200);
@@ -86,15 +114,15 @@
   function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
 
   // Сессия сохраняется локальным сервером интерфейса (desktop.py) в файле
-  // web-session.json рядом с exe. Так вход переживает перезапуск приложения
-  // и очистку профиля браузера.
+  // %LOCALAPPDATA%/MeowMess/browser-profile/web-session.json. Так вход
+  // переживает перезапуск приложения и очистку профиля браузера.
   async function saveSession() {
     try {
       await fetch('/__session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: state.token, user: state.user,
-                               id: state.id, base: state.base, password: state.password })
+                               id: state.id, base: state.base })
       });
     } catch (e) { /* страница открыта не через desktop.py — не страшно */ }
   }
@@ -104,34 +132,39 @@
       const response = await fetch('/__session', { cache: 'no-store' });
       const data = await response.json();
       if (data && data.token && data.user) {
+        const sessionBase = data.base ? normalizeBase(data.base) : '';
+        // Адрес из ?api=... или сохранённой сессии должен совпадать с адресом
+        // сервера, выдавшего токен. Иначе токен утечёт на другой сервер.
+        if (sessionBase && sessionBase !== state.base) return false;
+        if (fromUrl && !sessionBase) return false;
         state.token = data.token;
         state.user = data.user;
         state.id = data.id || '';
-        if (data.password) state.password = data.password;
-        if (data.base) state.base = normalizeBase(data.base);
         write(STORE_TOKEN, state.token);
         write(STORE_USER, state.user);
         write(STORE_ID, state.id);
-        write(STORE_PASSWORD, state.password);
         write(STORE_API, state.base);
+        // Перезаписываем файл очищенной версией: старый web-session.json мог
+        // содержать поле password.
+        saveSession();
         return true;
       }
     } catch (e) { /* нет эндпоинта — остаётся localStorage */ }
     return false;
   }
 
+  function handleUnauthorized(data) {
+    if (state.token) {
+      clearAuthState();
+      saveSession();
+      if (typeof global.onUnauthorized === 'function') global.onUnauthorized();
+    }
+    return { ok: false, error: (data && data.error) || 'unauthorized', status: 401 };
+  }
+
   async function request(method, path, options) {
     const opts = options || {};
-    let queryString = opts.query || '';
-    // Добавляем пароль в query GET-запросов для авторизации на сервере
-    if (state.password && method.toUpperCase() === 'GET') {
-      if (queryString && queryString.indexOf('password=') < 0) {
-        queryString += '&password=' + encodeURIComponent(state.password);
-      } else if (!queryString) {
-        queryString = 'password=' + encodeURIComponent(state.password);
-      }
-    }
-    const url = state.base + path + (queryString ? '?' + queryString : '');
+    const url = state.base + path + (opts.query ? '?' + opts.query : '');
     const headers = {
       'Accept': 'application/json',
       // Иначе localtunnel покажет браузеру свою заглушку вместо ответа сервера.
@@ -142,12 +175,7 @@
     let body;
     if (opts.body) {
       headers['Content-Type'] = 'application/json';
-      // Добавляем пароль в тело POST-запроса для авторизации на сервере
-      const bodyData = { ...opts.body };
-      if (state.password && bodyData.password === undefined) {
-        bodyData.password = state.password;
-      }
-      body = JSON.stringify(bodyData);
+      body = JSON.stringify(opts.body);
     }
     if (opts.auth !== false && state.token) {
       headers.Authorization = 'Bearer ' + state.token;
@@ -177,13 +205,8 @@
       }
 
       if (response.status === 401) {
-        // Токен протух (сервер перезапустился) — сбрасываем сессию.
-        if (state.token) {
-          state.token = '';
-          write(STORE_TOKEN, '');
-          if (typeof global.onUnauthorized === 'function') global.onUnauthorized();
-        }
-        return { ok: false, error: (data && data.error) || 'unauthorized', status: 401 };
+        // Токен протух или отозван — очищаем его и локальную копию сессии.
+        return handleUnauthorized(data);
       }
       if (response.status >= 500 && attempt < retries) {
         await sleep(500 * (attempt + 1));
@@ -212,7 +235,14 @@
     restoreSession: restoreSession,
 
     setBase: function (url) {
-      state.base = normalizeBase(url);
+      const next = normalizeBase(url);
+      if (next !== state.base) {
+        state.base = next;
+        clearAuthState();
+        saveSession();
+      } else {
+        state.base = next;
+      }
       write(STORE_API, state.base);
       return state.base;
     },
@@ -232,11 +262,9 @@
         state.token = data.token;
         state.user = data.user || user;
         state.id = data.id || '';
-        state.password = password;
         write(STORE_TOKEN, state.token);
         write(STORE_USER, state.user);
         write(STORE_ID, state.id);
-        write(STORE_PASSWORD, state.password);
         saveSession();
       }
       return data;
@@ -254,12 +282,18 @@
       return data;
     },
 
-    logout: function () {
-      state.token = '';
-      state.password = '';
-      saveSession();
-      write(STORE_TOKEN, '');
-      write(STORE_PASSWORD, '');
+    logout: async function () {
+      const token = state.token;
+      try {
+        if (token) await request('POST', '/api/logout', { retries: 0 });
+      } finally {
+        // Если пользователь успел войти снова, поздний logout не должен
+        // стирать новую сессию.
+        if (state.token === token) {
+          clearAuthState();
+          saveSession();
+        }
+      }
     },
 
     dialogs: function () { return request('GET', '/api/dialogs'); },
@@ -272,9 +306,21 @@
       });
     },
 
-    inbox: function () {
+    inbox: function (after) {
       return request('GET', '/api/inbox', {
-        query: query({ user: state.user, wait: 0 })
+        query: query({ user: state.user, wait: 0, after: after })
+      });
+    },
+
+    markRead: function (target) {
+      return request('POST', '/api/message/read', {
+        body: { user: state.user, message2: target }
+      });
+    },
+
+    hideMessage: function (target, mid) {
+      return request('POST', '/api/message/hide', {
+        body: { user: state.user, message2: target, mid: mid }
       });
     },
 
@@ -291,6 +337,18 @@
       if (fileInfo && fileInfo.id) body.file = fileInfo;
       if (voiceInfo) body.voice = voiceInfo;
       return request('POST', '/api/send', { body: body });
+    },
+
+    editMessage: function (target, mid, text) {
+      return request('POST', '/api/message/edit', {
+        body: { user: state.user, message2: target, mid: mid, message: text }
+      });
+    },
+
+    deleteMessage: function (target, mid) {
+      return request('POST', '/api/message/delete', {
+        body: { user: state.user, message2: target, mid: mid }
+      });
     },
 
     fileUrl: function (id) {
@@ -318,10 +376,42 @@
       const raw = await response.text();
       let data = {};
       try { data = raw ? JSON.parse(raw) : {}; } catch (e) { data = { raw: raw.slice(0, 200) }; }
+      if (response.status === 401) return handleUnauthorized(data);
       data.status = response.status;
       if (typeof data.ok === 'undefined') data.ok = response.ok;
       if (data.ok && data.file) data.file.url = Api.fileUrl(data.file.id);
       return data;
+    },
+
+    uploadGroupAvatar: async function (file, groupName) {
+      const form = new FormData();
+      form.append('file', file, file.name);
+      const url = state.base + '/api/group/avatar?' + query({
+        user: state.user, group: groupName
+      });
+      const headers = {
+        'bypass-tunnel-reminder': 'true',
+        'serveo-skip-browser-warning': 'true',
+        'X-Pinggy-No-Screen': 'true'
+      };
+      if (state.token) headers.Authorization = 'Bearer ' + state.token;
+      let response;
+      try {
+        response = await fetch(url, { method: 'POST', headers: headers, body: form });
+      } catch (err) {
+        return { ok: false, error: 'network', detail: String(err) };
+      }
+      const raw = await response.text();
+      let data = {};
+      try { data = raw ? JSON.parse(raw) : {}; } catch (e) { data = { raw: raw.slice(0, 200) }; }
+      if (response.status === 401) return handleUnauthorized(data);
+      data.status = response.status;
+      if (typeof data.ok === 'undefined') data.ok = response.ok;
+      return data;
+    },
+
+    deleteFile: function (id) {
+      return request('POST', '/api/file/delete', { body: { id: id } });
     },
 
     files: function (target, limit) {

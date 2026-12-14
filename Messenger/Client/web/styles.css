@@ -152,8 +152,9 @@
 .msg__read .icon { width: 14px; height: 14px; }
 .msg--out .msg__time, .msg--out .msg__read { color: var(--color-bubble-meta-out); }
 .msg__status { font: 400 var(--text-xs)/1 var(--font-body); }
+.msg__edited { color: var(--color-muted); font: 400 var(--text-xs)/1 var(--font-body); }
 .msg__status--sending { color: var(--color-muted); animation: pulse 1.5s infinite; }
-.msg__status--failed { color: var(--color-error); cursor: pointer; }
+.msg__status--failed { color: var(--color-error); cursor: pointer; padding: 0; border: 0; background: transparent; }
 .msg__status--failed:hover { color: var(--color-error-deep); }
 .msg--sending { opacity: 0.7; }
 .msg--failed { opacity: 0.8; }

@@ -16,7 +16,7 @@ py client.py                            # консоль
 py desktop.py                           # окно приложения
 py desktop.py --no-window --port 8765   # только локальный сервер интерфейса
 py client.py --server https://xxx.loca.lt
-py client.py --user Mognul --password 0194POIAFJK092384
+py client.py --user Mognul --password <ваш пароль>
 py client.py --local                    # только http://127.0.0.1:8080
 ```
 
@@ -37,7 +37,8 @@ py build_setup.py    # MeowMess-Setup.exe
 компоненты». `MeowMess.exe` — переносимый вариант без установки. При запуске
 окно открывается в установленном Edge/Chrome, адрес сервера определяется
 автоматически. Лог — `meowmess-launcher.log`. EXE живёт, пока открыто окно.
-Вход сохраняется в `web-session.json`, профиль браузера — в `%LOCALAPPDATA%\MeowMess\browser-profile`.
+Вход сохраняется как bearer-токен в `%LOCALAPPDATA%\MeowMess\browser-profile\web-session.json`;
+пароль в браузере и в этом файле не хранится.
 
 В консоли команда `/web` открывает то же окно.
 

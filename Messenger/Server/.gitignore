@@ -1,5 +1,8 @@
 bin/
 data/*.tmp
 data/*.broken-*
+data/sessions.json
+data/inbox.json
+data/server.lock
 __pycache__/
 *.pyc

@@ -137,13 +137,14 @@ PAGE = """<!DOCTYPE html>
 <pre>{{
   "user":    "Mognul",
   "id":      "0001",
-  "password":"0194POIAFJK092384",
+  "password":"<ваш пароль>",
   "message2":"user/sigma",
   "message": "Здаров братиш как дела у меня кайф"
 }}</pre>
     <div class="sub" style="margin-top:10px">
       <code>message2</code> = <code>user/<ник></code> или <code>group/<имя></code>.
-      Демо-юзеры: <code>Mognul</code> / <code>sigma</code>, пароль <code>0194POIAFJK092384</code>.
+      Пароль никогда не публикуется на странице сервера. Используйте собственный
+      пароль или <code>Authorization: Bearer <токен></code>.
     </div>
   </div>
 

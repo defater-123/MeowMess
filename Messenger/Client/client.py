@@ -7,7 +7,7 @@ MeowMess — консольный мессенджер.
 
     python client.py                          # сам найдёт сервер
     python client.py --server https://xxx.loca.lt
-    python client.py --user Mognul --password 0194POIAFJK092384
+    python client.py --user Mognul --password <ваш пароль>
     python client.py --group general --local  # только локальный сервер
 
 Команды в чате:

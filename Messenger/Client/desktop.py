@@ -51,7 +51,8 @@ PROFILE_DIR = os.path.join(
     "MeowMess", "browser-profile",
 )
 
-SESSION_FILE = os.path.join(BASE_DIR, "web-session.json")
+SESSION_FILE = os.path.join(PROFILE_DIR, "web-session.json")
+LEGACY_SESSION_FILE = os.path.join(BASE_DIR, "web-session.json")
 
 
 # ===========================================================================
@@ -101,6 +102,41 @@ def find_browser() -> str | None:
 #  Локальный сервер интерфейса (только статика + сессия)
 # ===========================================================================
 SESSION_FILE_PATH = SESSION_FILE
+_SESSION_LOCK = threading.Lock()
+
+
+def _write_session(payload: dict) -> None:
+    """Атомарно сохраняет очищенную сессию в профиле приложения."""
+    with _SESSION_LOCK:
+        os.makedirs(os.path.dirname(SESSION_FILE_PATH), exist_ok=True)
+        tmp = SESSION_FILE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False)
+        os.replace(tmp, SESSION_FILE_PATH)
+
+
+def migrate_legacy_session() -> None:
+    """Переносит старую web-session.json и удаляет из неё пароль."""
+    if os.path.abspath(LEGACY_SESSION_FILE) == os.path.abspath(SESSION_FILE_PATH):
+        return
+    legacy = None
+    try:
+        with open(LEGACY_SESSION_FILE, "r", encoding="utf-8") as fh:
+            legacy = json.load(fh)
+    except Exception:
+        legacy = None
+    if isinstance(legacy, dict):
+        clean = {key: value for key, value in legacy.items() if key != "password"}
+        if not os.path.exists(SESSION_FILE_PATH):
+            try:
+                _write_session(clean)
+            except Exception:
+                pass
+    try:
+        if os.path.isfile(LEGACY_SESSION_FILE):
+            os.remove(LEGACY_SESSION_FILE)
+    except OSError:
+        pass
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -110,6 +146,26 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
 
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003
         pass
+
+    def end_headers(self) -> None:
+        # EXE часто обновляется на месте. Без запрета кэша браузер мог бы
+        # оставить старую версию app.js/api.js и продолжить показывать прежние
+        # ошибки даже после успешной пересборки.
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Permissions-Policy", "microphone=(self)")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; connect-src http: https:; "
+            "img-src 'self' blob: data: http: https:; "
+            "media-src 'self' blob: http: https:; "
+            "style-src 'self' 'unsafe-inline'; script-src 'self'; "
+            "object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        )
+        super().end_headers()
 
     def _send_data(self, payload: dict, status: int = 200) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -137,10 +193,10 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 length = int(self.headers.get("Content-Length") or 0)
                 raw = self.rfile.read(length).decode("utf-8")
                 data = json.loads(raw) if raw else {}
-                tmp = SESSION_FILE_PATH + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as fh:
-                    json.dump(data, fh, ensure_ascii=False)
-                os.replace(tmp, SESSION_FILE_PATH)
+                if not isinstance(data, dict):
+                    raise ValueError("сессия должна быть объектом")
+                data.pop("password", None)
+                _write_session(data)
                 self._send_data({"ok": True})
             except Exception as exc:
                 self._send_data({"ok": False, "error": str(exc)}, 400)
@@ -238,14 +294,21 @@ def wait_app_window() -> None:
 #  Сервер мессенджера
 # ===========================================================================
 def start_api_server(api: str) -> subprocess.Popen | None:
-    """Запускает Server/run.py, если сервер ещё не отвечает."""
+    """Запускает Server/run.py на адресе из --api, если сервер не отвечает."""
     if api_alive(api):
         return None
     if not os.path.isfile(os.path.join(SERVER_DIR, "run.py")):
         print(f"  не найден {os.path.join(SERVER_DIR, 'run.py')} — сервер не поднят")
         return None
-    print("  сервер мессенджера не отвечает — запускаю его...")
-    cmd = [sys.executable, "-u", os.path.join(SERVER_DIR, "run.py")]
+    parsed = urllib.parse.urlparse(api)
+    host = parsed.hostname or "127.0.0.1"
+    if host not in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
+        print(f"  {api} — удалённый сервер, локальный не запускаю")
+        return None
+    port = parsed.port or 8080
+    print(f"  сервер мессенджера не отвечает — запускаю его на {host}:{port}...")
+    cmd = [sys.executable, "-u", os.path.join(SERVER_DIR, "run.py"),
+           "--host", host, "--port", str(port)]
     return subprocess.Popen(cmd, cwd=SERVER_DIR)
 
 
@@ -281,6 +344,7 @@ def main(argv=None) -> int:
 
     args = parse_args(argv)
     api = args.api.rstrip("/")
+    migrate_legacy_session()
 
     if FROZEN:
         log_path = os.path.join(BASE_DIR, "meowmess-launcher.log")

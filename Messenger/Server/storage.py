@@ -14,7 +14,21 @@ import json
 import os
 import shutil
 import threading
-from typing import Any, Dict
+from typing import Any, Dict, Optional
+
+try:  # pragma: no cover - зависит от ОС
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+try:  # pragma: no cover
+    import msvcrt
+except ImportError:
+    msvcrt = None
+
+
+# Общая блокировка для всех независимых JSON-файлов. Нужна, когда один и тот же
+# файл пишут разные части приложения (например, server.json из туннеля).
+_WRITE_LOCK = threading.RLock()
 
 
 class JSONStore:
@@ -54,12 +68,13 @@ class JSONStore:
     def save(self) -> None:
         """Сбрасывает кэш на диск (атомарно)."""
         with self._lock:
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            tmp = f"{self.path}.tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(self._data, fh, ensure_ascii=False, indent=2)
-                fh.write("\n")
-            os.replace(tmp, self.path)
+            with _WRITE_LOCK:
+                os.makedirs(os.path.dirname(self.path), exist_ok=True)
+                tmp = f"{self.path}.tmp"
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(self._data, fh, ensure_ascii=False, indent=2)
+                    fh.write("\n")
+                os.replace(tmp, self.path)
 
     # --------------------------------------------------------------- helpers
     def section(self, key: str) -> Any:
@@ -82,15 +97,71 @@ class JSONStore:
         return f"<JSONStore {self.path}>"
 
 
+_PROCESS_LOCKS: Dict[str, "DataDirectoryLock"] = {}
+
+
+class DataDirectoryLock:
+    """Запрещает двум процессам работать с одной папкой данных.
+
+    JSONStore держит кэш в памяти. Два сервера с одним data-dir перезаписывали
+    бы изменения друг друга, даже имея разные порты. Блокировка файла делает
+    такой запуск невозможным, а скрытые гонки — исключёнными.
+    """
+
+    def __init__(self, directory: str) -> None:
+        self.directory = os.path.abspath(directory)
+        self.path = os.path.join(self.directory, "server.lock")
+        self._fh = None
+
+    def acquire(self) -> "DataDirectoryLock":
+        key = os.path.normcase(self.directory)
+        existing = _PROCESS_LOCKS.get(key)
+        if existing is not None:
+            return existing
+        os.makedirs(self.directory, exist_ok=True)
+        fh = open(self.path, "a+")
+        try:
+            if msvcrt is not None:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            elif fcntl is not None:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except Exception as exc:
+            fh.close()
+            raise RuntimeError(
+                f"папка данных {self.directory} уже используется другим процессом"
+            ) from exc
+        self._fh = fh
+        _PROCESS_LOCKS[key] = self
+        return self
+
+    def release(self) -> None:
+        if self._fh is None:
+            return
+        try:
+            if msvcrt is not None:
+                self._fh.seek(0)
+                msvcrt.locking(self._fh.fileno(), msvcrt.LK_UNLCK, 1)
+            elif fcntl is not None:
+                fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+            self._fh.close()
+        except Exception:
+            pass
+        self._fh = None
+        _PROCESS_LOCKS.pop(os.path.normcase(self.directory), None)
+
+
 def write_json_file(path: str, payload: Any) -> None:
     """Записывает произвольный JSON (например, server.json с публичным адресом)."""
-    directory = os.path.dirname(os.path.abspath(path))
-    os.makedirs(directory, exist_ok=True)
-    tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, ensure_ascii=False, indent=2)
-        fh.write("\n")
-    os.replace(tmp, path)
+    absolute = os.path.abspath(path)
+    directory = os.path.dirname(absolute)
+    with _WRITE_LOCK:
+        os.makedirs(directory, exist_ok=True)
+        tmp = f"{absolute}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        os.replace(tmp, absolute)
 
 
 def read_json_file(path: str, default: Any = None) -> Any:

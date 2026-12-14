@@ -12,7 +12,7 @@ Messenger/
 │   ├── tunnel.py       менеджер туннелей (Cloudflare, Serveo, Pinggy, ...)
 │   ├── storage.py      атомарная запись JSON-файлов
 │   ├── auth.py         PBKDF2-пароли + сессии
-│   ├── selftest.py     автотесты (20 проверок)
+│   ├── selftest.py     автотесты (расширенные проверки)
 │   ├── setup.py        подготовка: cloudflared, data/, проверка сети
 │   ├── console.py      UTF-8 в консоли Windows
 │   ├── config.json     настройки (порт, порядок туннелей)
@@ -58,7 +58,7 @@ python run.py --port 9000            # другой порт
 python run.py --no-tunnel            # только локально, без туннеля
 python run.py --provider cloudflare  # зафиксировать один туннель
 python run.py --provider serveo
-python selftest.py --temp            # прогнать 20 автотестов (в temp-папке)
+python selftest.py --temp            # прогнать расширенные автотесты (в temp-папке)
 python tunnel.py --port 8080         # только туннель, без сервера
 ```
 
@@ -184,7 +184,7 @@ python ru_probe.py https://xxx.loca.lt
 {
   "user":    "Mognul",
   "id":      "0001",
-  "password":"0194POIAFJK092384",
+  "password":"<ваш пароль>",
   "message2":"user/sigma",
   "message": "Здаров братиш как дела у меня кайф"
 }
@@ -214,6 +214,15 @@ python ru_probe.py https://xxx.loca.lt
 | `POST` | `/api/group/create` | создать группу: `{user, password, group}` |
 | `POST` | `/api/group/join` | вступить: `{user, password, group}` |
 | `POST` | `/api/group/leave` | выйти: `{user, password, group}` |
+| `POST` | `/api/group/rename` | переименовать группу (создатель) |
+| `POST` | `/api/group/clear_history` | очистить историю группы |
+| `POST` | `/api/group/direct_clear_history` | скрыть личную историю только у себя |
+| `POST` | `/api/group/avatar` | установить аватар группы (создатель) |
+| `POST` | `/api/logout` | отозвать bearer-токен |
+| `POST` | `/api/message/edit` | изменить своё сообщение |
+| `POST` | `/api/message/delete` | удалить своё сообщение у всех |
+| `POST` | `/api/message/hide` | скрыть сообщение только у себя |
+| `POST` | `/api/message/read` | сбросить счётчик непрочитанных в чате |
 | `GET` | `/api/groups` | мои группы: `?user=&password=` |
 | `GET` | `/api/users` | список пользователей (для вкладки «Контакты») |
 | `GET` | `/api/dialogs` | всё для боковой панели веб-клиента: группы, личные диалоги, пользователи, непрочитанные |
@@ -226,9 +235,10 @@ python ru_probe.py https://xxx.loca.lt
 
 Авторизация: парой `user` + `password`, либо заголовком `Authorization: Bearer <token>`.
 
-Токен живёт в памяти и слетает при перезапуске сервера. Если клиент прислал
-протухший токен, но правильный пароль — запрос проходит по паролю (иначе
-перезапуск туннеля ломал бы отправку сообщений).
+Токен живёт 12 часов, сохраняется в `data/sessions.json` и переживает
+перезапуск сервера. Отзывается через `POST /api/logout`. Отозванный или
+истёкший токен нельзя обойти паролем из того же запроса: клиент должен войти
+заново. `data/sessions.json` не публикуется в Git.
 
 ### Защита от дублей
 
@@ -244,24 +254,24 @@ BASE=http://127.0.0.1:8080
 
 # регистрация
 curl -X POST $BASE/api/register -H "Content-Type: application/json" \
-  -d '{"user":"Mognul","password":"0194POIAFJK092384"}'
+  -d '{"user":"Mognul","password":"<ваш пароль>"}'
 
 # вход
 curl -X POST $BASE/api/login -H "Content-Type: application/json" \
-  -d '{"user":"Mognul","password":"0194POIAFJK092384"}'
+  -d '{"user":"Mognul","password":"<ваш пароль>"}'
 
 # отправить
 curl -X POST $BASE/api/send -H "Content-Type: application/json" -d '{
-  "user":"Mognul","id":"0001","password":"0194POIAFJK092384",
+  "user":"Mognul","id":"0001","password":"<ваш пароль>",
   "message2":"user/sigma","message":"Здаров братиш как дела у меня кайф"}'
 
 # в группу
 curl -X POST $BASE/api/send -H "Content-Type: application/json" -d '{
-  "user":"Mognul","id":"0001","password":"0194POIAFJK092384",
+  "user":"Mognul","id":"0001","password":"<ваш пароль>",
   "message2":"group/sigma","message":"всем привет"}'
 
 # забрать входящие (ждёт до 30 секунд, пока не придёт сообщение)
-curl "$BASE/api/inbox?user=sigma&password=0194POIAFJK092384&wait=30"
+curl "$BASE/api/inbox?user=sigma&password=<ваш пароль>&wait=30"
 ```
 
 Тот же запрос на Python:
@@ -284,7 +294,7 @@ def post(path, payload):
 post("/api/send", {
     "user": "Mognul",
     "id": "0001",
-    "password": "0194POIAFJK092384",
+    "password": "<ваш пароль>",
     "message2": "user/sigma",
     "message": "Здаров братиш как дела у меня кайф",
 })
@@ -295,6 +305,13 @@ post("/api/send", {
 `GET /api/inbox?wait=30` висит до 30 секунд и возвращается сразу, как только
 пришло сообщение. Это и есть «почти real-time» без WebSocket и без внешних
 зависимостей: клиент просто держит запрос открытым в отдельном потоке.
+
+События хранятся в `data/inbox.json` и имеют порядковый номер. Клиент может
+передавать `?after=<cursor>`: сервер вернёт только новые события и вместе с
+ответом пришлёт новый `cursor`. Так несколько вкладок получают сообщения
+независимо, а события не теряются при перезапуске. Старые клиенты без `after`
+пользуются серверным курсором. Непрочитанные снимаются чтением истории
+(`GET /api/history`) или `POST /api/message/read`, а не самой выдачей inbox.
 
 ---
 
@@ -378,8 +395,8 @@ post("/api/send", {
 
 | Ник | id | Пароль |
 |---|---|---|
-| `Mognul` | 0001 | `0194POIAFJK092384` |
-| `sigma` | 0002 | `0194POIAFJK092384` |
+| `Mognul` | 0001 | не публикуется; задайте свой пароль |
+| `sigma` | 0002 | не публикуется; задайте свой пароль |
 
 Группа `sigma` уже создана, в ней оба юзера.
 
@@ -417,7 +434,7 @@ post("/api/send", {
 python selftest.py --temp
 ```
 
-Прогоняет 20 проверок: регистрация, отказ при занятом нике, вход, отказ при
+Прогоняет расширенные проверки: регистрация, отказ при занятом нике, вход, отказ при
 неверном пароле, отправка в структуре из ТЗ, отказ при чужом `id`, доставка
 через long-poll, история, маскирование пароля, создание/вход в группу,
 групповое сообщение, healthcheck и 404 на несуществующий роут.

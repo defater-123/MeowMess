@@ -51,6 +51,8 @@
     threads: {},           // target -> [messages]
     known: {},             // target -> Set ключей сообщений
     pollTimer: null,
+    polling: false,
+    inboxCursor: null,
     ticks: 0,
     loading: false,
     pendingFile: null
@@ -76,6 +78,20 @@
     const parts = text.split(/[\s._-]+/).filter(Boolean);
     if (parts.length > 1) return (parts[0][0] + parts[1][0]).toUpperCase();
     return text.slice(0, 2).toUpperCase();
+  }
+
+  function applyAvatar(element, avatar, fallbackText) {
+    if (!element) return;
+    const id = avatar && avatar.id ? String(avatar.id) : '';
+    if (id) {
+      element.style.backgroundImage = 'url("' + Api.fileUrl(id).replace(/"/g, '%22') + '")';
+      element.style.backgroundSize = 'cover';
+      element.style.backgroundPosition = 'center';
+      element.textContent = '';
+    } else {
+      element.style.backgroundImage = '';
+      element.textContent = fallbackText === undefined ? '' : fallbackText;
+    }
   }
 
   function clockOf(iso) {
@@ -111,9 +127,26 @@
     return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: '2-digit' });
   }
 
-  function messageKey(item) {
-    if (item.mid) return 'mid:' + item.mid;
-    return [item.user, item.time, item.message].join('|');
+  function messageSignature(item) {
+    const file = item && item.file ? item.file : {};
+    const voice = item && item.voice ? item.voice : {};
+    return [item && item.user, item && item.time, item && item.message,
+      file.id || '', voice.duration || '', item && item.edited || ''].join('\u001f');
+  }
+
+  function messageKey(item, collection, index) {
+    if (item && item.mid) return 'mid:' + item.mid;
+    // У старых сообщений нет mid. Одинаковый текст сам по себе не является
+    // ключом: номер появления различает две легитимные одинаковые реплики.
+    const signature = messageSignature(item);
+    let occurrence = 0;
+    if (Array.isArray(collection)) {
+      const end = index === undefined ? collection.length : index;
+      for (let i = 0; i < end; i += 1) {
+        if (messageSignature(collection[i]) === signature) occurrence += 1;
+      }
+    }
+    return 'legacy:' + signature + ':' + occurrence;
   }
 
   function targetName(target) {
@@ -132,13 +165,60 @@
   const CACHE_MAX_MESSAGES = 500; // на диалог (как на сервере)
   const CACHE_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 дней
 
-  function cacheKey(suffix) {
+  function cacheScopeFor(user, base) {
+    const name = String(user || 'anon').toLowerCase();
+    const server = encodeURIComponent(String(base || 'unknown'));
+    return name + '@' + server;
+  }
+
+  function cacheScope() {
     const user = (state.dialogs.me && state.dialogs.me.user) || Api.user || 'anon';
-    return 'meowmess_' + suffix + '_' + user;
+    return cacheScopeFor(user, Api.base);
+  }
+
+  function cacheKey(suffix) {
+    return 'meowmess_' + suffix + '_' + cacheScope();
+  }
+
+  function cursorKey() {
+    return 'meowmess_cursor_' + cacheScope();
+  }
+
+  function clearLegacyUserCache(user) {
+    const name = String(user || '').toLowerCase();
+    if (!name) return;
+    try {
+      Object.keys(localStorage).forEach(function (key) {
+        ['dialogs', 'known', 'threads'].forEach(function (suffix) {
+          const prefix = 'meowmess_' + suffix + '_';
+          const oldName = key.slice(prefix.length);
+          if (key.startsWith(prefix) && !oldName.includes('@') &&
+              oldName.toLowerCase() === name) {
+            localStorage.removeItem(key);
+          }
+        });
+      });
+    } catch (e) {}
+  }
+
+  function clearUserCache(user) {
+    const name = String(user || '').toLowerCase();
+    if (!name) return;
+    const scope = cacheScopeFor(name, Api.base);
+    try {
+      ['dialogs', 'known', 'threads'].forEach(function (suffix) {
+        localStorage.removeItem('meowmess_' + suffix + '_' + scope);
+      });
+      localStorage.removeItem(cursorKey());
+    } catch (e) {}
+    clearLegacyUserCache(name);
   }
 
   function loadCache() {
     try {
+      state.dialogs = { groups: [], direct: [], users: [], me: {} };
+      state.threads = {};
+      state.known = {};
       const dialogsRaw = localStorage.getItem(cacheKey('dialogs'));
       const knownRaw = localStorage.getItem(cacheKey('known'));
       const threadsRaw = localStorage.getItem(cacheKey('threads'));
@@ -156,7 +236,7 @@
         state.threads = JSON.parse(threadsRaw);
         // Восстанавливаем Set'ы known для каждого диалога
         Object.keys(state.threads).forEach(function (target) {
-          if (!state.known[target]) state.known[target] = new Set();
+          state.known[target] = new Set();
           const msgs = state.threads[target];
           // Очистка старых
           if (msgs.length > CACHE_MAX_MESSAGES) {
@@ -166,11 +246,14 @@
           state.threads[target] = state.threads[target].filter(function (m) {
             return Date.parse(m.time) > cutoff;
           });
-          state.threads[target].forEach(function (m) {
-            state.known[target].add(messageKey(m));
+          state.threads[target].forEach(function (m, index) {
+            state.known[target].add(messageKey(m, state.threads[target], index));
           });
         });
       }
+      const cursorRaw = localStorage.getItem(cursorKey());
+      state.inboxCursor = cursorRaw === null ? null : Number(cursorRaw) || 0;
+      clearLegacyUserCache((state.dialogs.me && state.dialogs.me.user) || Api.user);
       console.log('[cache] loaded from localStorage');
     } catch (e) {
       console.warn('[cache] load failed:', e);
@@ -186,6 +269,9 @@
       localStorage.setItem(cacheKey('dialogs'), JSON.stringify(state.dialogs));
       localStorage.setItem(cacheKey('known'), JSON.stringify(knownObj));
       localStorage.setItem(cacheKey('threads'), JSON.stringify(state.threads));
+      if (state.inboxCursor !== null && state.inboxCursor !== undefined) {
+        localStorage.setItem(cursorKey(), String(state.inboxCursor));
+      }
       console.log('[cache] saved to localStorage');
     } catch (e) {
       console.warn('[cache] save failed:', e);
@@ -204,41 +290,38 @@
       if (!threadsRaw) return;
       const threads = JSON.parse(threadsRaw);
       const msgs = threads[target] || [];
-      if (!msgs.length) return;
       let clean = msgs;
       if (clean.length > CACHE_MAX_MESSAGES) clean = clean.slice(-CACHE_MAX_MESSAGES);
       const cutoff = Date.now() - CACHE_MAX_AGE;
       clean = clean.filter(function (m) { return Date.parse(m.time) > cutoff; });
+      // Убираем старые дубли по точному mid. Сообщения без mid не склеиваем:
+      // два одинаковых текста от одного пользователя могут быть разными.
+      const seenMids = new Set();
+      clean = clean.filter(function (m) {
+        if (!m.mid) return true;
+        const key = String(m.mid);
+        if (seenMids.has(key)) return false;
+        seenMids.add(key);
+        return true;
+      });
       state.threads[target] = clean;
-      if (!state.known[target]) state.known[target] = new Set();
-      clean.forEach(function (m) { state.known[target].add(messageKey(m)); });
+      state.known[target] = new Set();
+      clean.forEach(function (m, index) {
+        state.known[target].add(messageKey(m, clean, index));
+      });
       console.log('[cache] loaded messages for', target, clean.length);
     } catch (e) {
       console.warn('[cache] load messages failed:', e);
     }
   }
 
-  // Сохранение ОДНОГО сообщения (append) — эффективно
-  function appendMessageToCache(target, msg) {
-    try {
-      if (!state.threads[target]) state.threads[target] = [];
-      state.threads[target].push(msg);
-      if (!state.known[target]) state.known[target] = new Set();
-      state.known[target].add(messageKey(msg));
-      debounceSave();
-      console.log('[cache] appended message to', target);
-    } catch (e) {
-      console.warn('[cache] append message failed:', e);
-    }
-  }
-
   // Сохранение всего диалога (полная замена)
   function saveMessagesToCache(target) {
     try {
-      const msgs = state.threads[target];
-      if (!msgs || !msgs.length) return;
+      if (!target) return;
+      if (!state.threads[target]) state.threads[target] = [];
       debounceSave();
-      console.log('[cache] saved', msgs.length, 'messages for', target);
+      console.log('[cache] saved', state.threads[target].length, 'messages for', target);
     } catch (e) {
       console.warn('[cache] save messages failed:', e);
     }
@@ -255,6 +338,7 @@
         time: group.last ? timeOf(group.last.time) : '',
         unread: group.unread || 0,
         members: group.members || [],
+        avatar: group.avatar || null,
         sortTime: group.last ? (Date.parse(group.last.time) || 0) : 0
       };
     });
@@ -325,12 +409,15 @@
         : '';
       return '<li><button class="conv" type="button" data-id="' + esc(item.id) + '" aria-current="' +
         (item.id === state.target) + '">' +
-        '<span class="avatar" aria-hidden="true">' + esc(item.initials) + '</span>' +
+        '<span class="avatar" aria-hidden="true"' + (item.avatar && item.avatar.id ? ' data-avatar-id="' + esc(item.avatar.id) + '"' : '') + '>' + esc(item.initials) + '</span>' +
         '<span class="conv__main"><span class="conv__name">' + esc(item.name) + '</span>' +
         '<span class="conv__preview">' + esc(item.preview) + '</span></span>' +
         '<span class="conv__side"><time class="conv__time">' + esc(item.time) + '</time>' + badge + '</span>' +
         '</button></li>';
     }).join('');
+    listEl.querySelectorAll('[data-avatar-id]').forEach(function (el) {
+      applyAvatar(el, { id: el.dataset.avatarId }, '');
+    });
     setListState('full');
   }
 
@@ -366,13 +453,16 @@
     if (message.temp) {
       statusHtml = '<span class="msg__status msg__status--sending" aria-hidden="true">●</span>';
     } else if (message._failed) {
-      statusHtml = '<span class="msg__status msg__status--failed" title="Не отправлено. Нажмите для повтора" aria-hidden="true">✕</span>';
+      statusHtml = '<button type="button" class="msg__status msg__status--failed" ' +
+        'data-resend-mid="' + esc(message.mid || '') + '" ' +
+        'title="Не отправлено. Нажмите для повтора" aria-label="Повторить отправку">✕</button>';
     }
     return '<article class="msg ' + (mine ? 'msg--out' : 'msg--in') + (message.temp ? ' msg--sending' : '') + (message._failed ? ' msg--failed' : '') + '" data-mid="' + esc(message.mid || '') + '" style="--i:' + index + '">' +
       '<p class="msg__who">' + esc(mine ? 'вы' : message.user) + '</p>' +
       (text ? '<p class="msg__text">' + esc(text) + '</p>' : '') +
       attachment +
-      '<p class="msg__foot"><time class="msg__time">' + esc(time) + '</time>' + statusHtml + '</p>' +
+      '<p class="msg__foot"><time class="msg__time">' + esc(time) + '</time>' +
+      (message.edited ? '<span class="msg__edited">изменено</span>' : '') + statusHtml + '</p>' +
       '</article>';
   }
 
@@ -437,7 +527,8 @@
     // Проверяем, нужен ли разделитель дня
     let needDay = false;
     if (day) {
-      const lastDayEl = inner.querySelector('.day:last-child');
+      const dayEls = inner.querySelectorAll('.day');
+      const lastDayEl = dayEls.length ? dayEls[dayEls.length - 1] : null;
       if (!lastDayEl || lastDayEl.textContent !== day) {
         needDay = true;
       }
@@ -453,50 +544,57 @@
     threadEl.scrollTop = threadEl.scrollHeight;
   }
 
-  function signature(item) {
-    return [String(item.user || '').toLowerCase(),
-            item.time,
-            String(item.message || '')].join('|');
+  function appendMessage(target, item) {
+    if (!target || !item) return false;
+    if (!state.known[target]) state.known[target] = new Set();
+    if (!state.threads[target]) state.threads[target] = [];
+
+    const messages = state.threads[target];
+    const key = messageKey(item, messages);
+
+    // mid — уникальный идентификатор сообщения. Именно он безопасно
+    // связывает оптимистичное сообщение с подтверждением сервера.
+    // Сравнивать текст нельзя: два одинаковых сообщения пользователя —
+    // это два разных сообщения.
+    const existingIdx = item.mid
+      ? messages.findIndex(function (m) { return String(m.mid || '') === String(item.mid); })
+      : -1;
+
+    if (existingIdx >= 0) {
+      const old = messages[existingIdx];
+      const updated = Object.assign({}, old, item);
+      delete updated.temp;
+      delete updated._failed;
+      messages[existingIdx] = updated;
+      state.known[target].delete(messageKey(old, messages, existingIdx));
+      state.known[target].add(messageKey(updated, messages, existingIdx));
+      debounceSave();
+      if (state.target === target) renderThread(target);
+      return false;
+    }
+
+    if (state.known[target].has(key)) return false;
+
+    state.known[target].add(key);
+    messages.push(item);
+    debounceSave();
+    return true;
   }
 
-  function appendMessage(target, item) {
-    if (!state.known[target]) state.known[target] = new Set();
-    const key = messageKey(item);
-    if (state.known[target].has(key)) return false;
-    const sig = signature(item);
-    // Эхо сервера и оптимистичная отправка могут прийти с разными mid —
-    // сверяем ещё и сигнатуру (кто/когда/что), чтобы не показать дубль.
-    const existing = state.threads[target] || [];
-    if (existing.some(function (m) { return signature(m) === sig; })) {
-      state.known[target].add(key);
-      return false;
-    }
-    // Поиск существующего оптимистичного сообщения по user+message+message2
-    // (без учёта времени, т.к. сервер генерирует своё время).
-    const existingIdx = existing.findIndex(function (m) {
-      return String(m.user || '').toLowerCase() === String(item.user || '').toLowerCase()
-          && String(m.message || '') === String(item.message || '')
-          && String(m.message2 || '') === String(item.message2 || '');
+  function removeMessage(target, item) {
+    const mid = String(item && item.mid || '');
+    if (!target || !mid || !state.threads[target]) return false;
+    const before = state.threads[target].length;
+    state.threads[target] = state.threads[target].filter(function (m) {
+      return String(m.mid || '') !== mid;
     });
-    if (existingIdx >= 0) {
-      // Обновляем оптимистичное сообщение данными с сервера
-      const old = existing[idx];
-      const updated = Object.assign({}, old, item);
-      delete item.temp;
-      delete item._failed;
-      state.threads[target][idx] = updated;
-      state.known[target].add(key);
-      state.known[target].add(messageKey(updated));
-      debounceSave();
-      appendMessageToCache(target, updated);
-      renderThread(target);
-      return false;
-    }
-    state.known[target].add(key);
-    if (!state.threads[target]) state.threads[target] = [];
-    state.threads[target].push(item);
+    if (state.threads[target].length === before) return false;
+    state.known[target] = new Set();
+    state.threads[target].forEach(function (message, index) {
+      state.known[target].add(messageKey(message, state.threads[target], index));
+    });
     debounceSave();
-    appendMessageToCache(target, item); // мгновенный append одного сообщения
+    if (state.target === target) renderThread(target);
     return true;
   }
 
@@ -505,8 +603,12 @@
     const name = targetName(target);
     const kind = targetKind(target);
     titleEl.textContent = name;
-    avatarEl.textContent = kind === 'group' ? String(name.length) : initials(name);
     const group = (state.dialogs.groups || []).find(function (item) { return item.name === name; });
+    if (kind === 'group') {
+      applyAvatar(avatarEl, group && group.avatar, String(name.length));
+    } else {
+      applyAvatar(avatarEl, null, initials(name));
+    }
     if (kind === 'group' && group) {
       threadEl.dataset.kind = 'group';
       metaEl.textContent = (group.members || []).length + ' участников';
@@ -535,22 +637,62 @@
     // 2. Фоновая загрузка с сервера — не стираем кэш, не показываем спиннер,
     // если уже есть что показать. Новые сообщения добавляются через appendMessage
     // с автоматической дедупликацией.
-    const data = await Api.history(target, 100);
+    const data = await Api.history(target, 1000);
     if (state.target !== target) return;
     if (!data.ok) {
       console.warn('[history] failed:', data.detail || data.error);
       return;
     }
     const serverMessages = data.messages || [];
+    const serverMids = new Set(serverMessages.map(function (item) {
+      return String(item.mid || '');
+    }).filter(Boolean));
+    let current = state.threads[target] || [];
+    if (!serverMessages.length) {
+      // Серверная история очищена — не показываем старые локальные копии.
+      current = current.filter(function (item) { return item.temp || item._failed; });
+    } else {
+      // Удалённое на сервере сообщение должно исчезнуть и из локального кэша.
+      current = current.filter(function (item) {
+        return item.temp || item._failed || !item.mid || serverMids.has(String(item.mid));
+      });
+    }
+    state.threads[target] = current;
+    state.known[target] = new Set();
+    current.forEach(function (item, index) {
+      state.known[target].add(messageKey(item, current, index));
+    });
     let added = 0;
     serverMessages.forEach(function (item) {
       if (appendMessage(target, item)) added += 1;
     });
-    if (added > 0 || !hadCache) {
+
+    // Историю и кэш нужно объединить по времени: сервер может вернуть более
+    // старые сообщения, которых ещё не было в локальном фрагменте.
+    const merged = state.threads[target] || [];
+    const regular = merged.filter(function (item) { return !item.temp && !item._failed; });
+    const pending = merged.filter(function (item) { return item.temp || item._failed; });
+    const limitedRegular = regular.length > CACHE_MAX_MESSAGES
+      ? regular.slice(-CACHE_MAX_MESSAGES) : regular;
+    const ordered = limitedRegular.concat(pending).sort(function (a, b) {
+      const at = Date.parse(a.time || '') || 0;
+      const bt = Date.parse(b.time || '') || 0;
+      return at - bt;
+    });
+    state.threads[target] = ordered;
+    state.known[target] = new Set();
+    ordered.forEach(function (item, index) {
+      state.known[target].add(messageKey(item, ordered, index));
+    });
+    if (added > 0 || !hadCache || current.length !== merged.length) {
       renderThread(target);
     }
     await saveMessagesToCache(target);
     debounceSave();
+
+    // История на сервере снимает счётчик непрочитанных — подтягиваем список,
+    // чтобы badge исчез сразу, а не после следующего фонового опроса.
+    await loadDialogs();
 
     if (window.matchMedia('(max-width: 60rem)').matches) {
       app.dataset.view = 'chat';
@@ -569,7 +711,21 @@
     return { kind: String(target).slice(0, idx), name: String(target).slice(idx + 1) };
   }
 
-  function setPreview(target, item) {
+  function incomingTarget(item) {
+    const raw = String(item && item.message2 || '');
+    const branch = branchOf(raw);
+    if (branch.kind === 'group') return raw;
+    const me = String(state.dialogs.me && state.dialogs.me.user || Api.user || '').toLowerCase();
+    const sender = String(item && item.user || '').toLowerCase();
+    // Для личного чата message2 хранится относительно отправителя. Получателю
+    // нужен другой peer: не отправитель, а собеседник.
+    if (sender && sender !== me) return 'user/' + String(item.user);
+    if (branch.kind === 'user' && branch.name) return 'user/' + branch.name;
+    if (item && item.recipient) return 'user/' + String(item.recipient);
+    return raw;
+  }
+
+  function setPreview(target, item, isNew) {
     const branch = branchOf(target);
     const text = String(item.message || '');
     const preview = branch.kind === 'group'
@@ -595,7 +751,7 @@
     if (found) {
       found.last = { user: item.user, text: text.slice(0, 160), time: item.time };
       const me = (state.dialogs.me && state.dialogs.me.user || '').toLowerCase();
-      if (String(item.user || '').toLowerCase() !== me) {
+      if (isNew !== false && String(item.user || '').toLowerCase() !== me) {
         found.unread = (found.unread || 0) + 1;
       }
       debounceSave();
@@ -604,27 +760,64 @@
 
   // ------------------------------------------------------------- опрос inbox
   async function pollInbox() {
-    if (!Api.isLogged()) return;
-    const data = await Api.inbox();
-    if (!data.ok) return;
-    const items = data.messages || [];
-    if (!items.length) return;
-
-    items.forEach(function (item) {
-      const target = String(item.message2 || '');
-      if (!target) return;
-      setPreview(target, item);
-      const added = appendMessage(target, item);
-      if (added && state.target === target) {
-        appendMessageToDOM(target, item);
+    if (!Api.isLogged() || state.polling) return;
+    state.polling = true;
+    try {
+      const data = await Api.inbox(state.inboxCursor);
+      if (!data.ok) return;
+      if (typeof data.cursor === 'number') {
+        state.inboxCursor = data.cursor;
       }
-    });
-    // Список обновляем сразу — preview и badge меняются без повторного
-    // нажатия на чат.
-    renderList();
-    debounceSave();
-    state.ticks += 1;
-    if (state.ticks % 5 === 0) await loadDialogs();
+      const items = data.messages || [];
+      if (!items.length) return;
+
+      items.forEach(function (item) {
+        const target = incomingTarget(item);
+        if (!target) return;
+        if (item.deleted) {
+          removeMessage(target, item);
+          return;
+        }
+        if (item.event === 'history_cleared') {
+          state.threads[target] = [];
+          state.known[target] = new Set();
+          if (state.target === target) renderThread(target);
+          return;
+        }
+        if (item.event === 'group_renamed') {
+          const oldTarget = 'group/' + String(item.old_name || '');
+          const newTarget = 'group/' + String(item.new_name || '');
+          if (state.threads[oldTarget]) {
+            state.threads[newTarget] = state.threads[oldTarget];
+            delete state.threads[oldTarget];
+          }
+          if (state.known[oldTarget]) {
+            state.known[newTarget] = state.known[oldTarget];
+            delete state.known[oldTarget];
+          }
+          if (state.target === oldTarget) state.target = newTarget;
+          loadDialogs();
+          return;
+        }
+        if (item.event) return;
+        setPreview(target, item, !item.edited);
+        const added = appendMessage(target, item);
+        if (added && state.target === target) {
+          renderThread(target);
+        }
+      });
+      // Список обновляем сразу — preview и badge меняются без повторного
+      // нажатия на чат.
+      renderList();
+      debounceSave();
+      if (state.target) {
+        Api.markRead(state.target);
+      }
+      state.ticks += 1;
+      if (state.ticks % 5 === 0) await loadDialogs();
+    } finally {
+      state.polling = false;
+    }
   }
 
   async function loadDialogs() {
@@ -742,6 +935,9 @@
       }
       attachment = uploaded.file;
     }
+    const voiceInfo = file && file.voiceDuration
+      ? { duration: Number(file.voiceDuration) || 0, mime: file.type || 'audio/webm' }
+      : null;
 
     // Оптимистичная отправка: показываем сообщение сразу, сервер ответит в фоне
     const tempMid = 'temp-' + Date.now() + '-' + Math.random().toString(16).slice(2);
@@ -752,6 +948,7 @@
       message2: target,
       mid: tempMid,
       file: attachment,
+      voice: voiceInfo,
       temp: true
     };
     if (appendMessage(target, tempSent)) appendMessageToDOM(target, tempSent);
@@ -763,18 +960,18 @@
     textEl.focus();
 
     // Отправляем на сервер в фоне (не блокируем интерфейс)
-    Api.send(target, text || (file ? '📎 ' + file.name : ''), tempMid, attachment)
+    Api.send(target, text || (file ? '📎 ' + file.name : ''), tempMid, attachment, voiceInfo)
       .then(function (data) {
         if (!data.ok) {
-          // Сервер вернул ошибку — помечаем сообщение как неотправленное
-          const msgEl = document.querySelector('.msg[style*="--i"]'); // не ищем, просто помечаем
-          // Находим наше временное сообщение по mid
+          // Сервер вернул ошибку — помечаем сообщение как неотправленное.
+          // Находим наше временное сообщение по mid.
           const threads = state.threads[target];
           if (threads) {
             const idx = threads.findIndex(function (m) { return m.mid === tempMid; });
             if (idx >= 0) {
               threads[idx]._failed = true;
-              renderThread(target);
+              debounceSave();
+              if (state.target === target) renderThread(target);
             }
           }
           textEl.title = 'Не отправлено: ' + (data.error || 'ошибка сервера');
@@ -786,13 +983,18 @@
         if (threads) {
           const idx = threads.findIndex(function (m) { return m.mid === tempMid; });
           if (idx >= 0) {
-            threads[idx].mid = received.mid || Api.lastMid;
+            const oldKey = messageKey(threads[idx], threads, idx);
+            threads[idx].mid = received.mid || Api.lastMid || tempMid;
             threads[idx].time = received.time || new Date().toISOString();
             threads[idx].message = received.message !== undefined ? received.message : threads[idx].message;
             threads[idx].file = received.file || threads[idx].file;
+            threads[idx].voice = received.voice || threads[idx].voice;
             delete threads[idx].temp;
-            state.known[target].add(messageKey(threads[idx]));
-            renderThread(target);
+            delete threads[idx]._failed;
+            state.known[target].delete(oldKey);
+            state.known[target].add(messageKey(threads[idx], threads, idx));
+            debounceSave();
+            if (state.target === target) renderThread(target);
           }
         }
       })
@@ -803,7 +1005,8 @@
           const idx = threads.findIndex(function (m) { return m.mid === tempMid; });
           if (idx >= 0) {
             threads[idx]._failed = true;
-            renderThread(target);
+            debounceSave();
+            if (state.target === target) renderThread(target);
           }
         }
         textEl.title = 'Не отправлено: сеть';
@@ -850,6 +1053,8 @@
   let audioChunks = [];
   let recordTimer = null;
   let recordSeconds = 0;
+  let voiceCanceled = false;
+  let voiceDuration = 0;
 
   const voiceRecorderEl = document.querySelector('[data-voice-recorder]');
   const composerBoxEl = document.querySelector('[data-composer-box]');
@@ -862,14 +1067,36 @@
     if (!state.target) return;
     navigator.mediaDevices.getUserMedia({ audio: true })
       .then(function (stream) {
-        mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
+        voiceCanceled = false;
+        recordSeconds = 0;
+        voiceDuration = 0;
+        try {
+          mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
+        } catch (e) {
+          try {
+            mediaRecorder = new MediaRecorder(stream);
+          } catch (fallbackError) {
+            stream.getTracks().forEach(function (t) { t.stop(); });
+            throw fallbackError;
+          }
+        }
         audioChunks = [];
         mediaRecorder.ondataavailable = function (e) { if (e.data.size) audioChunks.push(e.data); };
         mediaRecorder.onstop = function () {
-          const blob = new Blob(audioChunks, { type: 'audio/webm;codecs=opus' });
-          const file = new File([blob], 'voice-' + Date.now() + '.webm', { type: 'audio/webm' });
-          showAttachment(file);
+          const canceled = voiceCanceled;
+          const duration = voiceDuration;
+          const mime = mediaRecorder && mediaRecorder.mimeType ? mediaRecorder.mimeType : 'audio/webm';
           stream.getTracks().forEach(function (t) { t.stop(); });
+          if (canceled) {
+            audioChunks = [];
+            return;
+          }
+          const blob = new Blob(audioChunks, { type: mime });
+          audioChunks = [];
+          if (!blob.size) return;
+          const file = new File([blob], 'voice-' + Date.now() + '.webm', { type: mime });
+          file.voiceDuration = duration;
+          showAttachment(file);
         };
         mediaRecorder.start(100);
 
@@ -893,6 +1120,8 @@
   }
 
   function stopVoiceRecording() {
+    voiceCanceled = false;
+    voiceDuration = recordSeconds;
     if (mediaRecorder && mediaRecorder.state !== 'inactive') {
       mediaRecorder.stop();
     }
@@ -902,10 +1131,12 @@
   }
 
   function cancelVoiceRecording() {
+    voiceCanceled = true;
+    voiceDuration = 0;
     if (mediaRecorder && mediaRecorder.state !== 'inactive') {
       mediaRecorder.stop();
-      audioChunks = [];
     }
+    audioChunks = [];
     clearInterval(recordTimer);
     recordTimer = null;
     hideVoiceRecorder();
@@ -1027,6 +1258,7 @@
     const me = (state.dialogs.me && state.dialogs.me.user || '').toLowerCase();
     const group = (state.dialogs.groups || []).find(g => g.name === groupName);
     const isOwner = group && group.owner && group.owner.toLowerCase() === me;
+    const isSystem = group && String(group.owner || '').toLowerCase() === 'system';
     const items = [
       { label: 'Открыть', icon: 'i-chevron', action: function (ctx) { openThread('group/' + groupName); } },
       { label: 'Участники', icon: 'i-out', action: function (ctx) { openThread('group/' + groupName); membersBtn.click(); } },
@@ -1034,11 +1266,16 @@
     if (isOwner) {
       items.push('separator');
       items.push({ label: 'Переименовать', icon: 'i-file', action: function (ctx) { renameGroup(groupName); } });
+      items.push({ label: 'Очистить историю', icon: 'i-file', action: function (ctx) { clearGroupHistory(groupName); } });
       items.push({ label: 'Удалить группу', icon: 'i-close', danger: true, action: function (ctx) { deleteGroup(groupName); } });
+    } else if (isSystem) {
+      items.push('separator');
+      items.push({ label: 'Очистить историю', icon: 'i-file', action: function (ctx) { clearGroupHistory(groupName); } });
+      items.push({ label: 'Покинуть группу', icon: 'i-out', danger: true, action: function (ctx) { leaveGroup(groupName); } });
+    } else {
+      items.push('separator');
+      items.push({ label: 'Покинуть группу', icon: 'i-out', danger: true, action: function (ctx) { leaveGroup(groupName); } });
     }
-    items.push('separator');
-    items.push({ label: 'Очистить историю', icon: 'i-file', action: function (ctx) { clearGroupHistory(groupName); } });
-    items.push({ label: 'Покинуть группу', icon: 'i-out', danger: true, action: function (ctx) { leaveGroup(groupName); } });
     return items;
   }
 
@@ -1073,27 +1310,71 @@
     return items;
   }
 
-  // Действия контекстного меню (заглушки — реализуются по мере необходимости)
-  function renameGroup(name) {
+  // Действия контекстного меню группы
+  async function renameGroup(name) {
     const newName = prompt('Новое название группы:', name);
-    if (newName && newName.trim() !== name) {
-      // TODO: API для переименования
-      alert('Переименование групп будет в следующем обновлении');
+    const trimmed = newName ? newName.trim() : '';
+    if (!trimmed || trimmed === name) return;
+
+    const data = await Api.renameGroup(name, trimmed);
+    if (!data.ok) {
+      alert('Не удалось переименовать: ' + (data.detail || data.error || 'ошибка'));
+      return;
     }
+
+    const oldTarget = 'group/' + name;
+    const newTarget = 'group/' + trimmed;
+    if (state.threads[oldTarget]) {
+      state.threads[newTarget] = state.threads[oldTarget];
+      delete state.threads[oldTarget];
+    }
+    if (state.known[oldTarget]) {
+      state.known[newTarget] = state.known[oldTarget];
+      delete state.known[oldTarget];
+    }
+    if (state.target === oldTarget) {
+      state.target = newTarget;
+      titleEl.textContent = trimmed;
+      avatarEl.textContent = String(trimmed.length);
+      threadEl.dataset.kind = 'group';
+    }
+    await loadDialogs();
+    debounceSave();
   }
 
-  function deleteGroup(name) {
-    if (confirm('Удалить группу "' + name + '"? Это действие необратимо.')) {
-      // TODO: API для удаления группы
-      alert('Удаление групп будет в следующем обновлении');
+  function removeGroupLocally(name) {
+    const target = 'group/' + name;
+    state.dialogs.groups = (state.dialogs.groups || []).filter(function (g) {
+      return g.name !== name;
+    });
+    state.threads[target] = [];
+    state.known[target] = new Set();
+    if (state.target === target) {
+      state.target = null;
+      renderThread(null);
     }
+    renderList();
+    debounceSave();
   }
 
-  function leaveGroup(name) {
-    if (confirm('Покинуть группу "' + name + '"?')) {
-      // TODO: API для выхода из группы
-      alert('Выход из групп будет в следующем обновлении');
+  async function deleteGroup(name) {
+    if (!confirm('Удалить группу "' + name + '"? Это действие необратимо.')) return;
+    const data = await Api.deleteGroup(name);
+    if (!data.ok) {
+      alert('Не удалось удалить группу: ' + (data.detail || data.error || 'ошибка'));
+      return;
     }
+    removeGroupLocally(name);
+  }
+
+  async function leaveGroup(name) {
+    if (!confirm('Покинуть группу "' + name + '"?')) return;
+    const data = await Api.leaveGroup(name);
+    if (!data.ok) {
+      alert('Не удалось покинуть группу: ' + (data.detail || data.error || 'ошибка'));
+      return;
+    }
+    removeGroupLocally(name);
   }
 
   async function clearGroupHistory(name) {
@@ -1152,32 +1433,98 @@
     }
   }
 
-  function deleteDirectChat(peer) {
-    if (confirm('Удалить чат с ' + peer + '? История исчезнет из списка.')) {
-      // Удаляем из списка диалогов
-      state.dialogs.direct = (state.dialogs.direct || []).filter(d => d.peer !== peer);
-      state.threads['user/' + peer] = [];
-      state.known['user/' + peer] = new Set();
-      renderList();
-      if (state.target === 'user/' + peer) {
-        state.target = null;
-        renderThread(null);
-      }
-      debounceSave();
-      // TODO: API для удаления на сервере
+  async function deleteDirectChat(peer) {
+    if (!confirm('Удалить чат с ' + peer + '? История исчезнет из списка.')) return;
+    const data = await Api.clearDirectHistory(peer);
+    if (!data.ok) {
+      alert('Не удалось удалить чат: ' + (data.detail || data.error || 'ошибка'));
+      return;
     }
+    state.dialogs.direct = (state.dialogs.direct || []).filter(function (d) { return d.peer !== peer; });
+    state.threads['user/' + peer] = [];
+    state.known['user/' + peer] = new Set();
+    renderList();
+    if (state.target === 'user/' + peer) {
+      state.target = null;
+      renderThread(null);
+    }
+    debounceSave();
   }
 
   function replyToMessage(message, target) {
-    // TODO: реализовать ответ на сообщение
     textEl.value = '> ' + message.user + ': ' + message.message + '\n';
     growComposer();
     textEl.focus();
+    textEl.setSelectionRange(textEl.value.length, textEl.value.length);
   }
 
-  function forwardMessage(message) {
-    // TODO: реализовать пересылку
-    alert('Пересылка сообщений будет в следующем обновлении');
+  async function forwardMessage(message) {
+    const input = prompt('Кому переслать? Введите user/<ник> или group/<имя>:', '');
+    if (!input) return;
+    let target = input.trim();
+    const groups = state.dialogs.groups || [];
+    const group = groups.find(function (g) {
+      return g.name.toLowerCase() === target.toLowerCase();
+    });
+    if (group) target = 'group/' + group.name;
+    else if (!target.includes('/')) target = 'user/' + target;
+
+    const known = (state.dialogs.direct || []).some(function (d) {
+      return d.peer.toLowerCase() === target.slice(5).toLowerCase();
+    }) || (state.dialogs.users || []).some(function (u) {
+      return u.user.toLowerCase() === target.slice(5).toLowerCase();
+    }) || groups.some(function (g) {
+      return ('group/' + g.name).toLowerCase() === target.toLowerCase();
+    });
+    if (!known) {
+      alert('Диалог с указанным получателем не найден.');
+      return;
+    }
+
+    let attachment = null;
+    if (message.file && message.file.id) {
+      try {
+        const response = await fetch(Api.fileUrl(message.file.id));
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const blob = await response.blob();
+        const file = new File([blob], message.file.name || 'file', {
+          type: message.file.type || blob.type || 'application/octet-stream'
+        });
+        const uploaded = await Api.upload(file, target);
+        if (!uploaded.ok) throw new Error(uploaded.detail || uploaded.error || 'ошибка загрузки');
+        attachment = uploaded.file;
+      } catch (err) {
+        alert('Не удалось переслать вложение: ' + err.message);
+        return;
+      }
+    }
+
+    const tempMid = 'forward-' + Date.now() + '-' + Math.random().toString(16).slice(2);
+    const forwarded = {
+      user: Api.user,
+      message: message.message,
+      time: new Date().toISOString(),
+      message2: target,
+      mid: tempMid,
+      file: attachment,
+      temp: true
+    };
+    if (appendMessage(target, forwarded)) appendMessageToDOM(target, forwarded);
+    const data = await Api.send(target, message.message, tempMid, attachment);
+    const threads = state.threads[target] || [];
+    const index = threads.findIndex(function (m) { return m.mid === tempMid; });
+    if (!data.ok) {
+      if (index >= 0) threads[index]._failed = true;
+      alert('Не удалось переслать: ' + (data.detail || data.error || 'ошибка сервера'));
+    } else if (index >= 0) {
+      const received = data.message || {};
+      threads[index].mid = received.mid || tempMid;
+      threads[index].time = received.time || threads[index].time;
+      threads[index].file = received.file || attachment;
+      delete threads[index].temp;
+    }
+    debounceSave();
+    if (state.target === target) renderThread(target);
   }
 
   function saveMessageFile(message) {
@@ -1190,17 +1537,48 @@
     }
   }
 
-  function editMessage(message, target) {
-    // TODO: реализовать редактирование
-    alert('Редактирование сообщений будет в следующем обновлении');
+  async function editMessage(message, target) {
+    if (!message.mid) {
+      alert('Это сообщение слишком старое для редактирования.');
+      return;
+    }
+    const edited = prompt('Новый текст сообщения:', message.message || '');
+    if (edited === null) return;
+    const text = edited.trim();
+    if (!text || text === message.message) return;
+    const previous = message.message;
+    message.message = text;
+    message.edited = new Date().toISOString();
+    renderThread(target);
+    const data = await Api.editMessage(target, message.mid, text);
+    if (!data.ok) {
+      message.message = previous;
+      delete message.edited;
+      renderThread(target);
+      alert('Не удалось изменить сообщение: ' + (data.detail || data.error || 'ошибка'));
+      return;
+    }
+    debounceSave();
   }
 
-  function deleteMessage(message, target, forAll) {
+  async function deleteMessage(message, target, forAll) {
     const text = forAll ? 'Удалить сообщение у всех участников?' : 'Удалить сообщение только у себя?';
-    if (confirm(text)) {
-      // TODO: API для удаления
-      alert('Удаление сообщений будет в следующем обновлении');
+    if (!confirm(text)) return;
+    if (!forAll) {
+      removeMessage(target, message);
+      if (message.mid) await Api.hideMessage(target, message.mid);
+      return;
     }
+    if (!message.mid) {
+      alert('Это сообщение слишком старое для удаления у всех.');
+      return;
+    }
+    const data = await Api.deleteMessage(target, message.mid);
+    if (!data.ok) {
+      alert('Не удалось удалить сообщение: ' + (data.detail || data.error || 'ошибка'));
+      return;
+    }
+    removeMessage(target, message);
   }
 
   // ------------------------------------------------------- создание группы
@@ -1250,13 +1628,15 @@
     currentGroupSettings = {
       name: group.name,
       owner: group.owner,
+      avatar: group.avatar || null,
       members: (group.members || []).map(m => ({ user: m, isOwner: m === group.owner }))
     };
     const me = (state.dialogs.me && state.dialogs.me.user || '').toLowerCase();
     const isOwner = group.owner && group.owner.toLowerCase() === me;
 
     // Заполняем UI
-    groupSettingsAvatar.textContent = group.name.length > 0 ? group.name[0].toUpperCase() : '—';
+    applyAvatar(groupSettingsAvatar, group.avatar,
+      group.name.length > 0 ? group.name[0].toUpperCase() : '—');
     groupSettingsNameInput.value = group.name;
     groupSettingsSubtitle.textContent = isOwner ? 'Вы — создатель группы' : `Создатель: ${group.owner}`;
     renderGroupSettingsMembers();
@@ -1301,19 +1681,32 @@
     const trimmed = newName.trim();
     if (!trimmed || trimmed === currentGroupSettings.name) return;
 
-    const data = await Api.renameGroup(currentGroupSettings.name, trimmed);
+    const oldName = currentGroupSettings.name;
+    const data = await Api.renameGroup(oldName, trimmed);
     if (!data.ok) {
-      groupSettingsNameInput.value = currentGroupSettings.name;
+      groupSettingsNameInput.value = oldName;
       alert('Не удалось переименовать: ' + (data.detail || data.error || 'ошибка'));
       return;
     }
     currentGroupSettings.name = trimmed;
-    groupSettingsAvatar.textContent = trimmed.length > 0 ? trimmed[0].toUpperCase() : '—';
-    // Обновляем в списке диалогов
-    const groupInList = (state.dialogs.groups || []).find(g => g.name === currentGroupSettings.name);
+    applyAvatar(groupSettingsAvatar, currentGroupSettings.avatar,
+      trimmed.length > 0 ? trimmed[0].toUpperCase() : '—');
+    // Обновляем в списке диалогов.
+    const groupInList = (state.dialogs.groups || []).find(g => g.name === oldName);
     if (groupInList) groupInList.name = trimmed;
-    // Обновляем заголовок чата, если это текущий чат
-    if (state.target === 'group/' + currentGroupSettings.name) {
+    // Переносим локальную историю на новое имя группы.
+    const oldTarget = 'group/' + oldName;
+    const newTarget = 'group/' + trimmed;
+    if (state.threads[oldTarget]) {
+      state.threads[newTarget] = state.threads[oldTarget];
+      delete state.threads[oldTarget];
+    }
+    if (state.known[oldTarget]) {
+      state.known[newTarget] = state.known[oldTarget];
+      delete state.known[oldTarget];
+    }
+    if (state.target === oldTarget) {
+      state.target = newTarget;
       titleEl.textContent = trimmed;
       avatarEl.textContent = trimmed.length;
     }
@@ -1373,7 +1766,7 @@
     debounceSave();
   }
 
-  async function deleteGroup() {
+  async function deleteCurrentGroup() {
     if (!currentGroupSettings) return;
     const confirmText = 'Удалить группу "' + currentGroupSettings.name + '"?\nЭто действие необратимо. Все сообщения будут удалены.';
     if (!confirm(confirmText)) return;
@@ -1401,16 +1794,29 @@
 
   async function uploadGroupAvatar(file) {
     if (!currentGroupSettings) return;
-    // TODO: API для загрузки аватара группы
-    // Пока просто обновляем локально
-    const reader = new FileReader();
-    reader.onload = function (e) {
-      groupSettingsAvatar.style.backgroundImage = 'url(' + e.target.result + ')';
-      groupSettingsAvatar.style.backgroundSize = 'cover';
-      groupSettingsAvatar.style.backgroundPosition = 'center';
-      groupSettingsAvatar.textContent = '';
-    };
-    reader.readAsDataURL(file);
+    const validImage = file && (/^image\/(png|jpeg|gif|webp|bmp)$/i.test(file.type) ||
+      /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name));
+    if (!validImage) {
+      alert('Выберите растровое изображение: PNG, JPEG, GIF, WebP или BMP.');
+      return;
+    }
+    const groupName = currentGroupSettings.name;
+    const data = await Api.uploadGroupAvatar(file, groupName);
+    if (!data.ok || !data.avatar) {
+      alert('Не удалось загрузить аватар: ' + (data.detail || data.error || 'ошибка сервера'));
+      return;
+    }
+    currentGroupSettings.avatar = data.avatar;
+    const groupInList = (state.dialogs.groups || []).find(function (g) {
+      return g.name === groupName;
+    });
+    if (groupInList) groupInList.avatar = data.avatar;
+    applyAvatar(groupSettingsAvatar, data.avatar, groupName.charAt(0).toUpperCase());
+    if (state.target === 'group/' + groupName) {
+      applyAvatar(avatarEl, data.avatar, groupName.length);
+    }
+    renderList();
+    debounceSave();
   }
 
   // Обработчики событий модалки настроек
@@ -1443,7 +1849,7 @@
     groupSettingsAddMemberBtn.addEventListener('click', addGroupMember);
   }
   if (groupSettingsDeleteBtn) {
-    groupSettingsDeleteBtn.addEventListener('click', deleteGroup);
+    groupSettingsDeleteBtn.addEventListener('click', deleteCurrentGroup);
   }
   // Делегирование для кнопок удаления участников
   if (groupSettingsMembers) {
@@ -1455,6 +1861,20 @@
       const memberName = li.dataset.member;
       removeGroupMember(memberName);
     });
+  }
+
+  async function logoutAccount() {
+    const user = (state.dialogs.me && state.dialogs.me.user) || Api.user;
+    stopPolling();
+    try {
+      await Api.logout();
+    } catch (e) {}
+    clearUserCache(user);
+    state.threads = {};
+    state.known = {};
+    state.target = null;
+    state.dialogs = { groups: [], direct: [], users: [], me: {} };
+    showGate();
   }
 
   // ------------------------------------------------------------- события
@@ -1509,6 +1929,14 @@
       return;
     }
     if (target.closest('[data-retry]')) { loadDialogs(); return; }
+    const resend = target.closest('[data-resend-mid]');
+    if (resend) {
+      const messageEl = resend.closest('.msg');
+      if (messageEl && window.MeowMess && window.MeowMess.resendMessage) {
+        window.MeowMess.resendMessage(messageEl);
+      }
+      return;
+    }
     if (target.closest('[data-refresh]')) {
       refreshBtn.setAttribute('aria-busy', 'true');
       loadDialogs().then(function () { refreshBtn.removeAttribute('aria-busy'); });
@@ -1542,21 +1970,7 @@
     if (target.closest('[data-group-cancel]')) { closeGroupModal(); return; }
     if (target.closest('[data-account]')) {
       if (window.confirm('Выйти из аккаунта?')) {
-        Api.logout();
-        state.threads = {};
-        state.known = {};
-        state.target = null;
-        // Очищаем localStorage кэш пользователя
-        const user = (state.dialogs.me && state.dialogs.me.user) || Api.user;
-        if (user) {
-          const prefix = 'meowmess_' + user + '_';
-          Object.keys(localStorage).forEach(function (k) {
-            if (k.startsWith(prefix)) {
-              localStorage.removeItem(k);
-            }
-          });
-        }
-        showGate();
+        logoutAccount();
       }
       return;
     }
@@ -1614,6 +2028,10 @@
 
   window.addEventListener('offline', function () { setListState('error'); });
   window.addEventListener('online', function () { loadDialogs(); });
+  window.addEventListener('pagehide', function () {
+    if (state._saveTimer) clearTimeout(state._saveTimer);
+    saveCache();
+  });
 
   window.onUnauthorized = function () {
     showGate('Сессия истекла — войдите снова.');
@@ -1646,9 +2064,9 @@
   });
 
   // --------------------------------------------------------------- старт
-  await loadCache(); // загружаем кэш до всего остального
   await Api.detect();
   await Api.restoreSession();
+  await loadCache(); // кэш привязан к выбранному серверу, поэтому после detect
   apiInput.value = Api.base;
   setAuthMode('login');
   authNote.textContent = 'Адрес определяется сам: локальный сервер или ' +
@@ -1689,24 +2107,28 @@
         if (!data.ok) {
           item._failed = true;
           item.temp = false;
-          renderThread(target);
+          debounceSave();
+          if (state.target === target) renderThread(target);
           textEl.title = 'Не отправлено: ' + (data.error || 'ошибка сервера');
           return;
         }
         const received = data.message || {};
-        item.mid = received.mid || Api.lastMid;
+        item.mid = received.mid || Api.lastMid || item.mid;
         item.time = received.time || new Date().toISOString();
         item.message = received.message !== undefined ? received.message : item.message;
         item.file = received.file || item.file;
+        item.voice = received.voice || item.voice;
         delete item.temp;
         delete item._failed;
-        state.known[target].add(messageKey(item));
-        renderThread(target);
+        state.known[target].add(messageKey(item, threads, idx));
+        debounceSave();
+        if (state.target === target) renderThread(target);
       })
       .catch(function () {
         item._failed = true;
         item.temp = false;
-        renderThread(target);
+        debounceSave();
+        if (state.target === target) renderThread(target);
         textEl.title = 'Не отправлено: сеть';
       });
   };

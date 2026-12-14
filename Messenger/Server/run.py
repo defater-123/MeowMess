@@ -68,6 +68,7 @@ def main(argv=None) -> int:
     print(f"  данные          : {DATA_DIR}")
     print("=" * 64)
 
+    manager = None
     if config["tunnel"].get("enabled"):
         try:
             from tunnel import TunnelManager
@@ -88,6 +89,8 @@ def main(argv=None) -> int:
     finally:
         httpd.shutdown()
         httpd.server_close()
+        if manager is not None:
+            manager.stop()
     return 0
 
 
