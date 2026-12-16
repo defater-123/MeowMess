@@ -29,6 +29,8 @@ MeowMess — сервер мессенджера.
     GET  /api/groups        список групп
     GET  /api/public        публичный адрес сервера (из туннеля)
     GET  /api/info          сведения о сервере
+    GET  /api/update        манифест обновления настольного клиента
+    GET  /api/update/download  файл обновления MeowMess.exe
     GET  /health            healthcheck
 
 Запуск:  python run.py
@@ -52,6 +54,7 @@ from auth import SessionStore, hash_password, is_prehashed, verify_prehashed, ve
 from file_store import FileStore, MAX_AVATAR_SIZE, sniff_image_type
 from landing import render as render_landing
 from storage import DataDirectoryLock, JSONStore, read_json_file, write_json_file
+from update_store import UpdateStore
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -60,6 +63,10 @@ CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 MASKED = "***"
 USER_RE = re.compile(r"^[A-Za-z0-9_.\-]{2,32}$")
 DEFAULT_GROUP = "general"
+MAX_JSON_BODY = 2 * 1024 * 1024
+MAX_UPLOAD_BODY = 30 * 1024 * 1024
+MAX_AVATAR_BODY = 6 * 1024 * 1024
+MAX_DISCARD_BODY = 64 * 1024 * 1024
 START_TIME = time.time()
 
 
@@ -94,32 +101,50 @@ class App:
 
     def __init__(self, config: Dict[str, Any]) -> None:
         self.config = config
-        self._data_lock = DataDirectoryLock(DATA_DIR).acquire()
-        self.users = JSONStore(os.path.join(DATA_DIR, "users.json"), {"users": []})
-        self.groups = JSONStore(os.path.join(DATA_DIR, "groups.json"), {"groups": []})
-        self.messages = JSONStore(os.path.join(DATA_DIR, "messages.json"), {"direct": {}})
-        self.sessions = SessionStore(path=os.path.join(DATA_DIR, "sessions.json"))
-        # Постоянный журнал входящих. Курсор клиента позволяет нескольким
-        # вкладкам получать события независимо, а серверу — не терять их при
-        # перезапуске.
-        self.inbox_store = JSONStore(
-            os.path.join(DATA_DIR, "inbox.json"),
-            {"events": {}, "seq": {}, "unread": {}, "legacy": {}},
-        )
-        self._lock = threading.RLock()
-        self._inbox_event = threading.Event()
-        self._init_legacy_inbox_cursors()
-        self._send_events: Dict[str, List[float]] = {}
-        self._upload_events: Dict[str, List[float]] = {}
-        self._auth_failures: Dict[str, List[float]] = {}
-        self._register_events: Dict[str, List[float]] = {}
+        self._data_lock = None
+        try:
+            self._data_lock = DataDirectoryLock(DATA_DIR).acquire()
+            self.users = JSONStore(os.path.join(DATA_DIR, "users.json"), {"users": []})
+            self.groups = JSONStore(os.path.join(DATA_DIR, "groups.json"), {"groups": []})
+            self.messages = JSONStore(os.path.join(DATA_DIR, "messages.json"), {"direct": {}})
+            self.sessions = SessionStore(path=os.path.join(DATA_DIR, "sessions.json"))
+            # Постоянный журнал входящих. Курсор клиента позволяет нескольким
+            # вкладкам получать события независимо, а серверу — не терять их при
+            # перезапуске.
+            self.inbox_store = JSONStore(
+                os.path.join(DATA_DIR, "inbox.json"),
+                {"events": {}, "seq": {}, "unread": {}, "unread_mids": {}, "legacy": {}},
+            )
+            self._lock = threading.RLock()
+            self._inbox_event = threading.Event()
+            self._init_legacy_inbox_cursors()
+            self._send_events: Dict[str, List[float]] = {}
+            self._upload_events: Dict[str, List[float]] = {}
+            self._auth_failures: Dict[str, List[float]] = {}
+            self._register_events: Dict[str, List[float]] = {}
 
-        # Текстовые копии переписки в cloude/chat/*.txt.
-        self.archive = ChatArchive(self.users, self.groups, self.messages)
-        count = self.archive.sync()
-        print(f"[archive] в cloude/chat: {count} файлов")
-        self.files = FileStore()
-        self._migrate_attachments()
+            # Старым сообщениям без mid назначаем постоянный идентификатор:
+            # иначе их нельзя надёжно скрыть, отредактировать или удалить.
+            self._migrate_legacy_mids()
+            # Текстовые копии переписки в cloude/chat/*.txt.
+            self.archive = ChatArchive(self.users, self.groups, self.messages)
+            count = self.archive.sync()
+            print(f"[archive] в cloude/chat: {count} файлов")
+            self.files = FileStore()
+            self.updates = UpdateStore()
+            self._migrate_attachments()
+        except Exception:
+            if self._data_lock is not None:
+                self._data_lock.release()
+                self._data_lock = None
+            raise
+
+    def close(self) -> None:
+        """Освобождает блокировку data-dir после остановки HTTP-сервера."""
+        lock = self._data_lock
+        self._data_lock = None
+        if lock is not None:
+            lock.release()
 
     # ------------------------------------------------------------- helpers
     @staticmethod
@@ -264,8 +289,10 @@ class App:
 
     def clear_auth_failures(self, ip: str, user: str) -> None:
         with self._lock:
+            # Успешный вход сбрасывает счётчик конкретного ника, но не общий
+            # IP-лимит: иначе один известный пароль позволял бы бесконечно
+            # чередовать успешные входы и неудачные попытки подбора.
             self._auth_failures.pop(f"user:{self._key(user)}", None)
-            self._auth_failures.pop(f"ip:{ip}", None)
 
     def registration_allowed(self, ip: str, user: str) -> bool:
         """Не больше 3 регистраций на ник и 100 за час с одного адреса."""
@@ -347,6 +374,25 @@ class App:
         pair = sorted([self._key(user["user"]), self._key(other["user"])])
         return "direct/" + "|".join(pair)
 
+    def _migrate_legacy_mids(self) -> None:
+        """Выдаёт старым сообщениям постоянные mid и сохраняет базу."""
+        groups_changed = False
+        messages_changed = False
+        for group in self.groups.data.get("groups", []):
+            for item in group.get("messages", []):
+                if isinstance(item, dict) and not item.get("mid"):
+                    item["mid"] = "legacy-" + uuid.uuid4().hex
+                    groups_changed = True
+        for items in (self.messages.data.get("direct", {}) or {}).values():
+            for item in items:
+                if isinstance(item, dict) and not item.get("mid"):
+                    item["mid"] = "legacy-" + uuid.uuid4().hex
+                    messages_changed = True
+        if groups_changed:
+            self.groups.save()
+        if messages_changed:
+            self.messages.save()
+
     def _migrate_attachments(self) -> None:
         """Восстанавливает старые target-значения и чистит неотправленные файлы."""
         mapping: Dict[str, str] = {}
@@ -412,9 +458,9 @@ class App:
     def _inbox_data(self) -> Dict[str, Any]:
         data = self.inbox_store.data
         if not isinstance(data, dict):
-            data = {"events": {}, "seq": {}, "unread": {}, "legacy": {}}
+            data = {"events": {}, "seq": {}, "unread": {}, "unread_mids": {}, "legacy": {}}
             self.inbox_store._data = data
-        for key in ("events", "seq", "unread", "legacy"):
+        for key in ("events", "seq", "unread", "unread_mids", "legacy"):
             if not isinstance(data.get(key), dict):
                 data[key] = {}
         return data
@@ -477,7 +523,17 @@ class App:
                 del events[:-10000]
             if unread:
                 unread_key = f"{key}|{branch}"
-                data["unread"][unread_key] = int(data["unread"].get(unread_key, 0)) + 1
+                envelope = dict(envelope)
+                mid = str(envelope.get("mid") or "")
+                token = (f"{str(envelope.get('user', '')).lower()}|{mid}"
+                         if mid else f"seq|{seq}")
+                unread_mids = data["unread_mids"].setdefault(unread_key, [])
+                if not isinstance(unread_mids, list):
+                    unread_mids = []
+                    data["unread_mids"][unread_key] = unread_mids
+                if token not in unread_mids:
+                    unread_mids.append(token)
+                    data["unread"][unread_key] = int(data["unread"].get(unread_key, 0)) + 1
             self.inbox_store.save()
         self._inbox_event.set()
 
@@ -508,33 +564,59 @@ class App:
     def legacy_inbox(self, user: str, branch: str = "") -> Tuple[List[Dict[str, Any]], int]:
         """Совместимый режим для клиентов без курсора.
 
-        Сервер хранит отдельный ack для каждой ветки. Поэтому фильтр одного
-        чата больше не выбрасывает сообщения из других диалогов.
+        Ack хранится и для каждой ветки, и общий. Поэтому фильтр одного чата не
+        выбрасывает сообщения из других диалогов, а переход между фильтром и
+        общим режимом не возвращает уже доставленное событие второй раз.
         """
         key = self._inbox_key(user)
         branch = str(branch or "").lower()
-        legacy_key = f"{key}|{branch or '*'}"
         with self._lock:
             data = self._inbox_data()
             legacy = data["legacy"].setdefault(key, {})
             if not isinstance(legacy, dict):
                 legacy = {}
                 data["legacy"][key] = legacy
-            if legacy_key not in legacy:
-                # Отдельный фильтр ветки стартует с общего ack. Сообщения из
-                # других веток при этом остаются в очереди и не теряются.
-                baseline = legacy.get(f"{key}|*", int(data["seq"].get(key, 0)))
-                legacy[legacy_key] = int(baseline)
+            global_key = f"{key}|*"
+            global_ack = int(legacy.get(global_key, 0))
+            candidates: List[Dict[str, Any]] = []
+            for event in self._inbox_events(user):
+                event_branch = str(event.get("branch", "")).lower()
+                if branch and event_branch != branch:
+                    continue
+                try:
+                    seq = int(event.get("seq", 0))
+                except (TypeError, ValueError):
+                    continue
+                branch_key = f"{key}|{event_branch}"
+                if branch_key not in legacy:
+                    # Ветка, для которой ещё не было ack, начинает с общего
+                    # consumed-position. Всё, что уже отдано общим режимом,
+                    # повторно не возвращается.
+                    legacy[branch_key] = global_ack
+                if seq <= int(legacy.get(branch_key, global_ack)):
+                    continue
+                candidates.append(dict(event))
+            candidates.sort(key=lambda item: int(item.get("seq", 0)))
+            events = candidates[:100]
+            changed = False
+            for event in events:
+                event_branch = str(event.get("branch", "")).lower()
+                branch_key = f"{key}|{event_branch}"
+                seq = int(event.get("seq", 0))
+                if seq > int(legacy.get(branch_key, global_ack)):
+                    legacy[branch_key] = seq
+                    changed = True
+            if events and not branch:
+                # В общем режиме все события до последнего доставленного уже
+                # либо были доставлены веткой, либо доставлены сейчас.
+                last_seq = max(int(item.get("seq", 0)) for item in events)
+                if last_seq > global_ack:
+                    legacy[global_key] = last_seq
+                    changed = True
+            if changed:
                 self.inbox_store.save()
-            after = int(legacy.get(legacy_key, 0))
-            events = self.inbox_after(user, after, branch)
-            if events:
-                after = max(int(item.get("seq", 0)) for item in events)
-                legacy[legacy_key] = after
-                self.inbox_store.save()
-            # Возвращаем позицию доставленных событий, а не общий seq сервера:
-            # иначе клиент пропустил бы события, не попавшие в первую пачку из-за лимита.
-            return events, after
+            cursor = max([int(item.get("seq", 0)) for item in events], default=0)
+            return events, cursor
 
     def mark_read(self, user: str, branch: str) -> None:
         """Снимает непрочитанные в указанной ветке."""
@@ -542,9 +624,50 @@ class App:
         unread_key = f"{key}|{str(branch or '').lower()}"
         with self._lock:
             data = self._inbox_data()
+            changed = False
             if int(data["unread"].get(unread_key, 0)) > 0:
                 data["unread"][unread_key] = 0
+                changed = True
+            if unread_key in data["unread_mids"]:
+                data["unread_mids"][unread_key] = []
+                changed = True
+            if changed:
                 self.inbox_store.save()
+
+    def _remove_unread_mid(self, user: str, branch: str, mid: str,
+                           author: str = "") -> None:
+        """Убирает из unread конкретное скрытое/удалённое сообщение.
+
+        Идентичность сообщения — пара ``автор + mid``: два автора могут
+        независимо использовать одинаковый ``mid``.
+        """
+        if not mid:
+            return
+        key = self._inbox_key(user)
+        unread_key = f"{key}|{str(branch or '').lower()}"
+        exact = (f"{str(author or '').lower()}|{mid}"
+                 if author else "")
+        with self._lock:
+            data = self._inbox_data()
+            tokens = data["unread_mids"].get(unread_key)
+            if not isinstance(tokens, list) or not tokens:
+                return
+            kept = []
+            removed = 0
+            for token in tokens:
+                token_text = str(token)
+                token_mid = token_text.rsplit("|", 1)[-1] if "|" in token_text else ""
+                matches = token_text == exact if exact else token_mid == str(mid)
+                if matches:
+                    removed += 1
+                else:
+                    kept.append(token)
+            if not removed:
+                return
+            data["unread_mids"][unread_key] = kept
+            data["unread"][unread_key] = max(
+                0, int(data["unread"].get(unread_key, 0)) - removed)
+            self.inbox_store.save()
 
     def unread_count(self, user: str, branch: str) -> int:
         key = self._inbox_key(user)
@@ -554,27 +677,29 @@ class App:
 
     def _allow_send(self, user: str) -> bool:
         """Не больше 30 новых сообщений за 10 секунд от одного пользователя."""
-        now = time.time()
-        key = self._key(user)
-        events = self._send_events.setdefault(key, [])
-        cutoff = now - 10.0
-        events[:] = [stamp for stamp in events if stamp >= cutoff]
-        if len(events) >= 30:
-            return False
-        events.append(now)
-        return True
+        with self._lock:
+            now = time.time()
+            key = self._key(user)
+            events = self._send_events.setdefault(key, [])
+            cutoff = now - 10.0
+            events[:] = [stamp for stamp in events if stamp >= cutoff]
+            if len(events) >= 30:
+                return False
+            events.append(now)
+            return True
 
     def _allow_upload(self, user: str) -> bool:
         """Не больше 10 загрузок за 10 секунд от одного пользователя."""
-        now = time.time()
-        key = self._key(user)
-        events = self._upload_events.setdefault(key, [])
-        cutoff = now - 10.0
-        events[:] = [stamp for stamp in events if stamp >= cutoff]
-        if len(events) >= 10:
-            return False
-        events.append(now)
-        return True
+        with self._lock:
+            now = time.time()
+            key = self._key(user)
+            events = self._upload_events.setdefault(key, [])
+            cutoff = now - 10.0
+            events[:] = [stamp for stamp in events if stamp >= cutoff]
+            if len(events) >= 10:
+                return False
+            events.append(now)
+            return True
 
     def send(self, sender: Dict[str, Any], message2: str,
              text: str, mid: Optional[str] = None,
@@ -602,9 +727,11 @@ class App:
         }
         if mid:
             envelope["mid"] = str(mid)
+        attachment_info: Optional[Dict[str, Any]] = None
+        attachment_id = ""
         if attachment and isinstance(attachment, dict) and attachment.get("id"):
-            file_id = str(attachment.get("id"))
-            stored_file = self.files.get(file_id)
+            attachment_id = str(attachment.get("id"))
+            stored_file = self.files.get(attachment_id)
             if not stored_file:
                 return False, {"error": "invalid_file", "detail": "вложение не найдено"}
             if self._key(str(stored_file.get("owner", ""))) != self._key(str(sender["user"])):
@@ -614,14 +741,14 @@ class App:
             legacy_direct = kind == "user" and stored_target == envelope["message2"].lower()
             if stored_target != expected_target and not legacy_direct:
                 return False, {"error": "invalid_file", "detail": "вложение загружено для другого чата"}
-            self.files.mark_attached(file_id)
-            envelope["file"] = {
-                "id": file_id,
+            attachment_info = {
+                "id": attachment_id,
                 "name": str(stored_file.get("name", "файл")),
                 "size": int(stored_file.get("size") or 0),
                 "type": str(stored_file.get("type") or ""),
                 "image": bool(stored_file.get("image")),
             }
+            envelope["file"] = dict(attachment_info)
         if voice and isinstance(voice, dict):
             try:
                 duration = max(0, min(int(voice.get("duration") or 0), 3600))
@@ -636,7 +763,7 @@ class App:
                 if not group:
                     return False, {"error": "group_not_found", "detail": f"группа {name} не существует"}
                 if self._key(sender["user"]) not in [self._key(m) for m in group.get("members", [])]:
-                    return False, {"error": "not_a_member", "detail": "вы не состоите в этой группе"}
+                    return False, {"error": "not_member", "detail": "вы не состоите в этой группе"}
                 # Повтор той же отправки (mid) не сохраняем дважды.
                 existing = self._find_mid(group.get("messages", []), str(mid), sender)
                 if existing:
@@ -649,6 +776,8 @@ class App:
                                    "detail": "слишком много сообщений, подождите несколько секунд"}
                 group.setdefault("messages", []).append(envelope)
                 self.groups.save()
+                if attachment_id:
+                    self.files.mark_attached(attachment_id)
                 self.archive.append("group", name, envelope)
                 for member in group.get("members", []):
                     # Отправитель видит своё сообщение сразу — не считаем его
@@ -679,6 +808,8 @@ class App:
                                "detail": "слишком много сообщений, подождите несколько секунд"}
             items.append(envelope)
             self.messages.save()
+            if attachment_id:
+                self.files.mark_attached(attachment_id)
             self.archive.append("user", name, envelope)
             self.deliver(recipient["user"], envelope)
             self.deliver(sender["user"], envelope, unread=False)  # эхо, не непрочитанное
@@ -701,31 +832,50 @@ class App:
             return item
         return None
 
-    def _find_message(self, user: Dict[str, Any], target: str,
-                      mid: str) -> Tuple[Optional[List[Dict[str, Any]]], Optional[int], str]:
-        """Находит контейнер сообщений и индекс по mid."""
+    def _target_items(self, user: Dict[str, Any], target: str
+                      ) -> Tuple[Optional[List[Dict[str, Any]]], str, str]:
+        """Возвращает список сообщений чата и вид контейнера."""
         kind, name = self.parse_target(target)
-        if not name or not mid:
-            return None, None, "not_found"
+        if kind not in ("group", "user") or not name:
+            return None, "", "bad_target"
         if kind == "group":
             group = self.find_group(name)
             if not group:
-                return None, None, "group_not_found"
+                return None, "group", "group_not_found"
             members = [self._key(m) for m in group.get("members", [])]
             if self._key(user["user"]) not in members:
-                return None, None, "not_member"
-            items = group.setdefault("messages", [])
-            save = "group"
-        else:
-            other = self.find_user(name)
-            if not other:
-                return None, None, "user_not_found"
-            key = "|".join(sorted([self._key(user["user"]), self._key(other["user"])]))
-            items = self.messages.data.setdefault("direct", {}).setdefault(key, [])
-            save = "direct"
+                return None, "group", "not_member"
+            return group.setdefault("messages", []), "group", ""
+        other = self.find_user(name)
+        if not other:
+            return None, "direct", "user_not_found"
+        key = "|".join(sorted([self._key(user["user"]), self._key(other["user"])]))
+        items = self.messages.data.setdefault("direct", {}).setdefault(key, [])
+        return items, "direct", ""
+
+    def _find_message(self, user: Dict[str, Any], target: str,
+                      mid: str) -> Tuple[Optional[List[Dict[str, Any]]], Optional[int], str]:
+        """Находит контейнер сообщений и индекс по mid.
+
+        Разные авторы могут использовать одинаковый mid. Сначала ищем
+        сообщение текущего автора; чужое сообщение с тем же mid даёт
+        ``not_author``, а не позволяет случайно отредактировать соседа.
+        """
+        if not mid:
+            return None, None, "not_found"
+        items, container, error = self._target_items(user, target)
+        if items is None:
+            return None, None, error
+        other_match = None
         for index, item in enumerate(items):
-            if str(item.get("mid", "")) == str(mid):
-                return items, index, save
+            if str(item.get("mid", "")) != str(mid):
+                continue
+            if self._key(item.get("user", "")) == self._key(user["user"]):
+                return items, index, container
+            if other_match is None:
+                other_match = index
+        if other_match is not None:
+            return items, other_match, "not_author"
         return None, None, "not_found"
 
     def message_edit(self, user: Dict[str, Any], target: str,
@@ -762,13 +912,24 @@ class App:
             return True, {"ok": True, "message": dict(message)}
 
     def message_delete(self, user: Dict[str, Any], target: str,
-                       mid: str) -> Tuple[bool, Dict[str, Any]]:
-        """Удаляет сообщение у всех; удалять может только его автор."""
+                       mid: str, author: str = "") -> Tuple[bool, Dict[str, Any]]:
+        """Удаляет сообщение у всех; удалять может только его автор.
+
+        Необязательный ``author`` уточняет сообщение, если одинаковый mid
+        используют несколько участников группы.
+        """
         with self._lock:
             items, index, container = self._find_message(user, target, mid)
             if items is None or index is None:
                 return False, {"error": container, "detail": "сообщение не найдено"}
             message = dict(items[index])
+            if author and self._key(message.get("user", "")) != self._key(author):
+                candidates = [item for item in items
+                              if str(item.get("mid", "")) == str(mid)
+                              and self._key(item.get("user", "")) == self._key(author)]
+                if not candidates:
+                    return False, {"error": "not_found", "detail": "сообщение не найдено"}
+                message = dict(candidates[0])
             if self._key(message.get("user", "")) != self._key(user["user"]):
                 return False, {"error": "not_author", "detail": "удалить у всех можно только своё сообщение"}
             self._delete_message_files([message])
@@ -793,6 +954,9 @@ class App:
                 "time": now_iso(),
             }
             for recipient in recipients:
+                branch = self.branch_for(recipient, message).lower()
+                self._remove_unread_mid(recipient, branch, str(mid),
+                                        str(message.get("user", "")))
                 self.deliver(recipient, tombstone, unread=False)
             return True, {"ok": True, "deleted": True, "mid": str(mid)}
 
@@ -818,8 +982,15 @@ class App:
             else:
                 return {"error": "bad_target"}
         hidden = self._hidden_mids(user, f"{kind}/{name}")
-        if hidden:
-            items = [item for item in items if str(item.get("mid", "")) not in hidden]
+        hidden_identities = self._hidden_identities(user, f"{kind}/{name}")
+        if hidden or hidden_identities:
+            items = [
+                item for item in items
+                if str(item.get("mid", "")) not in hidden
+                and self._message_identity(item) not in hidden_identities
+            ]
+        # Персональная очистка хранит автор+mid; старые записи с одним mid
+        # уже учтены в hidden.
         # Чтение истории означает, что сообщения в этом чате прочитаны.
         self.mark_read(user, f"{kind}/{name}")
         return {"ok": True, "message2": f"{kind}/{name}", "messages": items[-limit:]}
@@ -866,6 +1037,7 @@ class App:
             members = [m for m in group.get("members", []) if self._key(m) != self._key(user["user"])]
             group["members"] = members
             self.groups.save()
+            self.mark_read(user["user"], f"group/{group.get('name', name)}")
         return True, {"ok": True, "group": group}
 
     def group_rename(self, owner: Dict[str, Any], old_name: str, new_name: str) -> Tuple[bool, Dict[str, Any]]:
@@ -900,6 +1072,11 @@ class App:
                 if branch == old_branch:
                     data["unread"][f"{prefix}|{new_branch}"] = counter
                     data["unread"].pop(user_key, None)
+            for user_key, mids in list(data["unread_mids"].items()):
+                prefix, _, branch = user_key.partition("|")
+                if branch == old_branch:
+                    data["unread_mids"][f"{prefix}|{new_branch}"] = mids
+                    data["unread_mids"].pop(user_key, None)
             for user_key, events in data["events"].items():
                 if not isinstance(events, list):
                     continue
@@ -958,6 +1135,7 @@ class App:
             members = [m for m in group.get("members", []) if self._key(m) != self._key(peer)]
             group["members"] = members
             self.groups.save()
+            self.mark_read(peer, f"group/{group.get('name', name)}")
         return True, {"ok": True, "group": group}
 
     def group_delete(self, owner: Dict[str, Any], name: str) -> Tuple[bool, Dict[str, Any]]:
@@ -968,6 +1146,8 @@ class App:
             if self._key(group.get("owner", "")) != self._key(owner["user"]):
                 return False, {"error": "not_owner", "detail": "только создатель может удалить группу"}
             self._delete_message_files(list(group.get("messages", [])))
+            for member in group.get("members", []):
+                self.mark_read(member, f"group/{group.get('name', name)}")
             groups = self.groups.data.get("groups", [])
             self.groups.data["groups"] = [g for g in groups if self._key(g["name"]) != self._key(name)]
             self.groups.save()
@@ -1014,9 +1194,8 @@ class App:
             if not group:
                 return False, {"error": "group_not_found", "detail": f"группа {name} не существует"}
             is_owner = self._key(group.get("owner", "")) == self._key(user["user"])
-            is_system = self._key(group.get("owner", "")) == "system"
-            if not is_owner and not (is_system and self._key(user["user"]) in
-                                     [self._key(m) for m in group.get("members", [])]):
+            # Очистить историю группы может только её создатель.
+            if not is_owner:
                 return False, {"error": "not_owner", "detail": "только создатель может очистить историю"}
             self._delete_message_files(list(group.get("messages", [])))
             group["messages"] = []
@@ -1055,36 +1234,97 @@ class App:
         return entry
 
     def _hidden_mids(self, user: str, target: str) -> set:
+        """Возвращает старые глобальные записи скрытых mid.
+
+        Новые записи имеют вид ``автор|mid`` и обрабатываются через
+        :meth:`_hidden_identities`.
+        """
         hidden = self._user_hidden(user)
-        result = {str(mid) for mid in hidden.get("mids", [])}
+        result = {str(mid) for mid in hidden.get("mids", [])
+                  if "|" not in str(mid)}
         kind, name = self.parse_target(target)
         if kind == "user" and name:
             direct = hidden.get("direct", {})
             for key, mids in direct.items():
                 if self._key(key) == self._key(name) and isinstance(mids, list):
-                    result.update(str(mid) for mid in mids)
+                    result.update(str(mid) for mid in mids if "|" not in str(mid))
         targets = hidden.get("targets", {})
         for key, mids in targets.items():
             if self._key(key) == self._key(target) and isinstance(mids, list):
-                result.update(str(mid) for mid in mids)
+                result.update(str(mid) for mid in mids if "|" not in str(mid))
         return result
 
-    def hide_message(self, user: Dict[str, Any], target: str, mid: str) -> Tuple[bool, Dict[str, Any]]:
-        """Удаляет сообщение только у текущего пользователя и только в этом чате."""
+    @staticmethod
+    def _message_identity(item: Dict[str, Any]) -> str:
+        """Составной ключ сообщения: разные авторы могут иметь один mid."""
+        mid = str(item.get("mid", ""))
+        if not mid:
+            return ""
+        return f"{str(item.get('user', '')).lower()}|{mid}"
+
+    def _hidden_identities(self, user: str, target: str) -> set:
+        """Возвращает пары ``автор|mid``, скрытые у пользователя.
+
+        Старые записи содержат только mid. Их нельзя однозначно связать с
+        автором, поэтому они остаются глобальными для совместимости.
+        """
+        hidden = self._user_hidden(user)
+        identities = set()
+        kind, name = self.parse_target(target)
+        values: List[str] = []
+        if kind == "user" and name:
+            direct = hidden.get("direct", {})
+            for key, mids in direct.items():
+                if self._key(key) == self._key(name) and isinstance(mids, list):
+                    values.extend(str(mid) for mid in mids)
+        targets = hidden.get("targets", {})
+        for key, mids in targets.items():
+            if self._key(key) == self._key(target) and isinstance(mids, list):
+                values.extend(str(mid) for mid in mids)
+        for value in values:
+            if "|" in value:
+                identities.add(value.lower())
+        return identities
+
+    def hide_message(self, user: Dict[str, Any], target: str, mid: str,
+                     author: str = "") -> Tuple[bool, Dict[str, Any]]:
+        """Удаляет сообщение только у текущего пользователя и только в этом чате.
+
+        Если указать ``author``, скрывается только сообщение этого автора с
+        заданным mid. Без автора сохраняется старое поведение: скрывается
+        весь mid в этом чате.
+        """
         mid = str(mid or "")
         kind, name = self.parse_target(target)
         if not mid or not name or kind not in ("group", "user"):
-            return False, {"error": "not_found", "detail": "сообщение не найдено"}
+            return False, {"error": "bad_target", "detail": "нужен корректный target и mid"}
         with self._lock:
+            items, _, error = self._target_items(user, target)
+            if items is None:
+                return False, {"error": error, "detail": "сообщение не найдено"}
+            matches = [item for item in items if str(item.get("mid", "")) == mid]
+            if author:
+                matches = [item for item in matches
+                            if self._key(item.get("user", "")) == self._key(author)]
+            if not matches:
+                return False, {"error": "not_found", "detail": "сообщение не найдено"}
             hidden = self._user_hidden(user["user"])
             target_key = f"{kind}/{name}".lower()
             mids = hidden["targets"].setdefault(target_key, [])
             if not isinstance(mids, list):
                 mids = []
                 hidden["targets"][target_key] = mids
-            if mid not in mids:
-                mids.append(mid)
+            for item in matches:
+                identity = self._message_identity(item)
+                if identity and identity not in mids:
+                    mids.append(identity)
+                elif not identity and mid not in mids:
+                    mids.append(mid)
             self.messages.save()
+            for item in matches:
+                self._remove_unread_mid(
+                    user["user"], target_key, mid,
+                    str(item.get("user", "")) if author else "")
         return True, {"ok": True, "hidden": mid}
 
     def direct_clear_history(self, user: Dict[str, Any], peer: str) -> Tuple[bool, Dict[str, Any]]:
@@ -1101,7 +1341,10 @@ class App:
                 hidden["direct"][self._key(other["user"])] = visible
             for item in self.messages.data.get("direct", {}).get(key, []):
                 mid = str(item.get("mid", ""))
-                if mid and mid not in hidden["mids"] and mid not in visible:
+                identity = self._message_identity(item)
+                if identity and identity not in hidden["mids"] and identity not in visible:
+                    visible.append(identity)
+                elif mid and not identity and mid not in hidden["mids"] and mid not in visible:
                     visible.append(mid)
             self.messages.save()
             self.mark_read(user["user"], f"user/{other['user']}")
@@ -1109,30 +1352,32 @@ class App:
 
     def group_list(self, user: Dict[str, Any]) -> Dict[str, Any]:
         mine = []
-        for group in self.groups.data.get("groups", []):
-            members = [self._key(m) for m in group.get("members", [])]
-            if self._key(user["user"]) in members:
-                mine.append({
-                    "id": group.get("id"),
-                    "name": group.get("name"),
-                    "owner": group.get("owner"),
-                    "members": group.get("members", []),
-                    "messages_count": len(group.get("messages", [])),
-                    "avatar": group.get("avatar"),
-                    "created": group.get("created"),
-                })
+        with self._lock:
+            for group in self.groups.data.get("groups", []):
+                members = [self._key(m) for m in group.get("members", [])]
+                if self._key(user["user"]) in members:
+                    mine.append({
+                        "id": group.get("id"),
+                        "name": group.get("name"),
+                        "owner": group.get("owner"),
+                        "members": group.get("members", []),
+                        "messages_count": len(group.get("messages", [])),
+                        "avatar": group.get("avatar"),
+                        "created": group.get("created"),
+                    })
         return {"ok": True, "groups": mine}
 
     # -------------------------------------------------------------- contacts
     def user_list(self) -> Dict[str, Any]:
         """Список всех зарегистрированных — для вкладки «Контакты»."""
         people = []
-        for record in self.users.data.get("users", []):
-            people.append({
-                "id": record.get("id"),
-                "user": record.get("user"),
-                "created": record.get("created"),
-            })
+        with self._lock:
+            for record in self.users.data.get("users", []):
+                people.append({
+                    "id": record.get("id"),
+                    "user": record.get("user"),
+                    "created": record.get("created"),
+                })
         return {"ok": True, "users": people}
 
     @staticmethod
@@ -1184,8 +1429,12 @@ class App:
                 peer = self.find_user(peer_key)
                 peer_name = peer["user"] if peer else peer_key
                 hidden = self._hidden_mids(me, f"user/{peer_name}")
-                items = [item for item in bucket
-                         if str(item.get("mid", "")) not in hidden]
+                hidden_identities = self._hidden_identities(me, f"user/{peer_name}")
+                items = [
+                    item for item in bucket
+                    if str(item.get("mid", "")) not in hidden
+                    and self._message_identity(item) not in hidden_identities
+                ]
                 if not items:
                     # Пустой или полностью скрытый чат не показываем.
                     continue
@@ -1237,26 +1486,51 @@ class Handler(BaseHTTPRequestHandler):
         if not self.quiet:
             print(f"[http] {self.address_string()} {fmt % args}")
 
-    def _read_body(self) -> Dict[str, Any]:
+    def _discard_body(self, length: int) -> None:
+        """Читает body без хранения, чтобы не портить keep-alive соединение."""
+        remaining = max(0, int(length))
+        discard_limit = min(remaining, MAX_DISCARD_BODY)
+        discarded = 0
+        while discarded < discard_limit:
+            chunk = self.rfile.read(min(65536, discard_limit - discarded))
+            if not chunk:
+                break
+            discarded += len(chunk)
+        if discarded < discard_limit or remaining > MAX_DISCARD_BODY:
+            # Очень большой body уже нельзя безопасно дочитать: закрываем
+            # соединение, иначе его хвост будет разобран как новый запрос.
+            self.close_connection = True
+
+    def _read_body(self) -> Tuple[Dict[str, Any], str]:
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None or str(raw_length).strip() == "":
+            return {}, ""
         try:
-            length = int(self.headers.get("Content-Length") or 0)
+            length = int(str(raw_length))
         except (TypeError, ValueError):
-            length = 0
-        if length <= 0:
-            return {}
-        if length > 2 * 1024 * 1024:
-            # HTTP/1.1 держит соединение открытым: body всё равно нужно прочитать,
-            # иначе его байты разберутся как следующий запрос.
-            self.rfile.read(length)
-            return {"__too_large__": True}
+            self.close_connection = True
+            return {}, "bad_length"
+        if length < 0:
+            self.close_connection = True
+            return {}, "bad_length"
+        if length == 0:
+            return {}, ""
+        if length > MAX_JSON_BODY:
+            self._discard_body(length)
+            return {}, "too_large"
         raw = self.rfile.read(length)
+        if len(raw) != length:
+            self.close_connection = True
+            return {}, "bad_length"
         if not raw:
-            return {}
+            return {}, ""
         try:
             data = json.loads(raw.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
-            return {}
-        return data if isinstance(data, dict) else {"data": data}
+            return {}, "invalid_json"
+        if not isinstance(data, dict):
+            return {}, "invalid_json"
+        return data, ""
 
     def _send_json(self, payload: Dict[str, Any], status: int = 200) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -1271,6 +1545,8 @@ class Handler(BaseHTTPRequestHandler):
                          "serveo-skip-browser-warning, X-Pinggy-No-Screen")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         if self.command != "HEAD":
             try:
@@ -1284,6 +1560,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type or "application/octet-stream")
         self.send_header("Content-Length", str(len(data)))
+        # Вложения загружаются клиентом через fetch с blob-URL. Это нужно
+        # для публичного localtunnel: обычный <img src> не может добавить
+        # служебный bypass-заголовок и получает защитную HTML-страницу.
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
         self.send_header("bypass-tunnel-reminder", "true")
@@ -1337,6 +1616,33 @@ class Handler(BaseHTTPRequestHandler):
             password = (query.get("password") or [""])[0]
         return str(user or ""), str(password or ""), self._bearer()
 
+    @staticmethod
+    def _error_status(error: str) -> int:
+        return {
+            "rate_limited": 429,
+            "too_large": 413,
+            "bad_size": 413,
+            "not_found": 404,
+            "user_not_found": 404,
+            "group_not_found": 404,
+            "file_not_found": 404,
+            "not_member": 403,
+            "not_a_member": 403,
+            "not_owner": 403,
+            "not_author": 403,
+            "owner_cannot_leave": 403,
+            "cannot_remove_owner": 403,
+            "user_exists": 409,
+            "group_exists": 409,
+            "file_is_attached": 409,
+        }.get(str(error or ""), 400)
+
+    def _send_result(self, result: Dict[str, Any], success_status: int = 200) -> None:
+        if result.get("ok"):
+            self._send_json(result, success_status)
+        else:
+            self._send_json(result, self._error_status(str(result.get("error", ""))))
+
     # --------------------------------------------------------------- routes
     def do_OPTIONS(self) -> None:  # noqa: N802
         self._send_json({"ok": True})
@@ -1364,6 +1670,12 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/api/public":
             info = read_json_file(os.path.join(DATA_DIR, "server.json"), {}) or {}
             return self._send_json({"ok": True, "public": info})
+        if route == "/api/update":
+            metadata = self.app.updates.metadata()
+            status = 200 if metadata.get("ok") else 404
+            return self._send_json(metadata, status)
+        if route == "/api/update/download":
+            return self._route_update_download()
         if route == "/api/inbox":
             return self._route_inbox(query)
         if route == "/api/history":
@@ -1388,10 +1700,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._route_upload(parse_qs(parsed.query))
         if route == "/api/group/avatar":
             return self._route_group_avatar(parse_qs(parsed.query))
-        body = self._read_body()
-        if body.get("__too_large__"):
+        body, body_error = self._read_body()
+        if body_error == "too_large":
             return self._send_json({"ok": False, "error": "too_large",
                                     "detail": "тело запроса больше 2 МБ"}, 413)
+        if body_error == "bad_length":
+            return self._send_json({"ok": False, "error": "bad_request",
+                                    "detail": "некорректный Content-Length"}, 400)
+        if body_error == "invalid_json":
+            return self._send_json({"ok": False, "error": "invalid_json",
+                                    "detail": "ожидался JSON-объект"}, 400)
 
         if route == "/api/register":
             return self._route_register(body)
@@ -1432,6 +1750,48 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json({"ok": False, "error": "not_found", "detail": f"нет роута {route}"}, 404)
 
     # --------------------------------------------------------- route impls
+    def _route_update_download(self) -> None:
+        """Отдаёт проверенный EXE обновления без помещения в HTML."""
+        path, metadata = self.app.updates.download()
+        if not path:
+            return self._send_json(metadata, 404)
+        try:
+            size = os.path.getsize(path)
+            fh = open(path, "rb")
+        except OSError as exc:
+            return self._send_json({
+                "ok": False,
+                "error": "update_unavailable",
+                "detail": f"не удалось открыть файл обновления: {exc}",
+            }, 404)
+
+        try:
+            filename = str(metadata.get("file") or "MeowMess.exe")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.microsoft.portable-executable")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Disposition",
+                             f'attachment; filename="{filename}"')
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
+            self.send_header("bypass-tunnel-reminder", "true")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "sandbox; default-src 'none'")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("ETag", '"' + str(metadata.get("sha256") or "") + '"')
+            self.end_headers()
+            if self.command != "HEAD":
+                while True:
+                    chunk = fh.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
+            pass
+        finally:
+            fh.close()
+
     def _route_landing(self) -> None:
         """Главная страница сервера вместо JSON-404."""
         public = read_json_file(os.path.join(DATA_DIR, "server.json"), {}) or {}
@@ -1466,12 +1826,12 @@ class Handler(BaseHTTPRequestHandler):
         # клиенты приходят с одного IP.
         if not USER_RE.match(user) or len(password) < 4:
             ok, result = self.app.register(user, password)
-            return self._send_json(result, 200 if ok else 400)
+            return self._send_result(result)
         if not self.app.registration_allowed(ip, user):
             return self._send_json({"ok": False, "error": "rate_limited",
                                     "detail": "слишком много регистраций, попробуйте позже"}, 429)
         ok, result = self.app.register(user, password)
-        self._send_json(result, 200 if ok else 400)
+        self._send_result(result)
 
     def _route_login(self, body: Dict[str, Any]) -> None:
         user, password, _ = self._creds(body, {})
@@ -1486,12 +1846,13 @@ class Handler(BaseHTTPRequestHandler):
         self.app.clear_auth_failures(ip, user)
         token = self.app.sessions.issue(record["user"])
         self._send_json({"ok": True, "user": record["user"], "id": record["id"],
-                         "token": token, "expires_in": 43200})
+                         "token": token, "expires_in": self.app.sessions.expires_in})
 
     def _route_logout(self) -> None:
         token = self._bearer()
-        if token:
-            self.app.sessions.revoke(token)
+        if not token or not self.app.sessions.revoke(token):
+            return self._send_json({"ok": False, "error": "invalid_token",
+                                    "detail": "токен отсутствует или уже отозван"}, 401)
         self._send_json({"ok": True})
 
     def _route_send(self, body: Dict[str, Any]) -> None:
@@ -1508,8 +1869,7 @@ class Handler(BaseHTTPRequestHandler):
         ok, result = self.app.send(record, str(body.get("message2", "")),
                                    str(body.get("message", "")),
                                    body.get("mid"), body.get("file"), body.get("voice"))
-        status = 200 if ok else (429 if result.get("error") == "rate_limited" else 400)
-        self._send_json(result, status)
+        self._send_result(result)
 
     def _route_message(self, body: Dict[str, Any], action: str) -> None:
         user, password, token = self._creds(body, {})
@@ -1522,8 +1882,9 @@ class Handler(BaseHTTPRequestHandler):
             ok, result = self.app.message_edit(record, target, mid,
                                                str(body.get("message") or ""))
         else:
-            ok, result = self.app.message_delete(record, target, mid)
-        self._send_json(result, 200 if ok else 400)
+            author = str(body.get("author") or body.get("message_author") or "")
+            ok, result = self.app.message_delete(record, target, mid, author)
+        self._send_result(result)
 
     def _route_mark_read(self, body: Dict[str, Any]) -> None:
         user, password, token = self._creds(body, {})
@@ -1534,6 +1895,10 @@ class Handler(BaseHTTPRequestHandler):
         kind, name = self.app.parse_target(target)
         if not name or kind not in ("group", "user"):
             return self._send_json({"ok": False, "error": "bad_target"}, 400)
+        allowed, target_error = self.app.can_access_target(record, target)
+        if not allowed:
+            return self._send_json({"ok": False, "error": target_error},
+                                   self._error_status(target_error))
         self.app.mark_read(record["user"], f"{kind}/{name}")
         return self._send_json({"ok": True})
 
@@ -1544,8 +1909,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"ok": False, "error": err}, 401)
         target = str(body.get("message2") or body.get("target") or "")
         mid = str(body.get("mid") or "")
-        ok, result = self.app.hide_message(record, target, mid)
-        return self._send_json(result, 200 if ok else 400)
+        author = str(body.get("author") or body.get("message_author") or "")
+        ok, result = self.app.hide_message(record, target, mid, author)
+        return self._send_result(result)
 
     def _route_inbox(self, query: Dict[str, list]) -> None:
         user = (query.get("user") or [""])[0]
@@ -1554,7 +1920,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             wait = float((query.get("wait") or ["0"])[0])
         except (TypeError, ValueError):
-            wait = 0.0
+            return self._send_json({"ok": False, "error": "invalid_wait",
+                                    "detail": "wait должен быть числом"}, 400)
         wait = max(0.0, min(wait, 60.0))
         # Необязательный фильтр: ?message2=group/general — только эта ветка.
         only = (query.get("message2") or [""])[0].strip().lower()
@@ -1562,7 +1929,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             after = int(raw_after) if raw_after != "" else None
         except (TypeError, ValueError):
-            after = None
+            return self._send_json({"ok": False, "error": "invalid_cursor",
+                                    "detail": "after должен быть целым числом"}, 400)
 
         ok, record, err = self.app.check_auth(user, password, token)
         if not ok:
@@ -1571,12 +1939,11 @@ class Handler(BaseHTTPRequestHandler):
         deadline = time.time() + wait
         events: List[Dict[str, Any]] = []
         while True:
-            if only:
-                # Фильтр ветки использует отдельный курсор: общий cursor не должен
-                # перескакивать через события других диалогов.
+            if after is None:
+                # Старый клиент без курсора использует отдельные ack- позиции
+                # веток. Явный after всегда означает курсорный режим — даже
+                # вместе с фильтром одного чата.
                 events, cursor = self.app.legacy_inbox(record["user"], only)
-            elif after is None:
-                events, cursor = self.app.legacy_inbox(record["user"])
             else:
                 after = max(0, after)
                 current = self.app.inbox_cursor(record["user"])
@@ -1584,7 +1951,7 @@ class Handler(BaseHTTPRequestHandler):
                     # База сервера была пересоздана — старый курсор больше не имеет
                     # смысла, начинаем с начала журнала.
                     after = 0
-                events = self.app.inbox_after(record["user"], after)
+                events = self.app.inbox_after(record["user"], after, only)
                 cursor = max([after] + [int(item.get("seq", 0)) for item in events])
             if events or wait <= 0 or time.time() >= deadline:
                 break
@@ -1592,11 +1959,8 @@ class Handler(BaseHTTPRequestHandler):
             self.app._inbox_event.wait(timeout=min(remaining, 0.5))
             self.app._inbox_event.clear()
 
-        # Клиенты без курсора (консольный) считают полученные события прочитанными.
-        # Явно переданный after означает, что клиент управляет курсором сам.
-        if after is None and not only:
-            for event in events:
-                self.app.mark_read(record["user"], str(event.get("branch", "")))
+        # Доставка в inbox сама по себе не означает прочтение. Счётчик снимает
+        # история чата или явный POST /api/message/read.
 
         messages = [dict(item.get("envelope") or {}) for item in events]
         self._send_json({"ok": True, "messages": messages, "count": len(messages),
@@ -1619,13 +1983,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"ok": False, "error": "bad_target",
                                     "detail": "нужен параметр ?with=user/<ник> или group/<имя>"}, 400)
         result = self.app.history(record["user"], target, limit)
-        if result.get("ok"):
-            status = 200
-        elif result.get("error") == "not_member":
-            status = 403
-        else:
-            status = 404
-        self._send_json(result, status)
+        self._send_result(result)
 
     def _route_groups(self, query: Dict[str, list]) -> None:
         user = (query.get("user") or [""])[0]
@@ -1687,7 +2045,7 @@ class Handler(BaseHTTPRequestHandler):
             ok, result = self.app.direct_clear_history(record, peer)
         else:
             return self._send_json({"ok": False, "error": "unknown_action", "detail": action}, 400)
-        self._send_json(result, 200 if ok else 400)
+        self._send_result(result)
 
 
     # --------------------------------------------------------------- files
@@ -1704,7 +2062,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"ok": False, "error": "not_owner"}, 403)
         if not info.get("pending"):
             return self._send_json({"ok": False, "error": "file_is_attached",
-                                    "detail": "отправленный файл удаляется только вместе с сообщением"}, 400)
+                                    "detail": "отправленный файл удаляется только вместе с сообщением"}, 409)
         self.app.files.delete(file_id, record["user"])
         return self._send_json({"ok": True})
 
@@ -1712,6 +2070,25 @@ class Handler(BaseHTTPRequestHandler):
         user = (query.get("user") or [""])[0]
         password = (query.get("password") or [""])[0]
         return self.app.check_auth(user, password, self._bearer())
+
+    def _read_multipart_body(self, max_size: int) -> Tuple[bytes, str]:
+        """Читает multipart-body с лимитом и не оставляет хвост в канале."""
+        raw_length = self.headers.get("Content-Length")
+        try:
+            length = int(str(raw_length or "0"))
+        except (TypeError, ValueError):
+            self.close_connection = True
+            return b"", "bad_length"
+        if length <= 0:
+            return b"", "bad_size"
+        if length > max_size:
+            self._discard_body(length)
+            return b"", "too_large"
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            self.close_connection = True
+            return b"", "bad_length"
+        return raw, ""
 
     def _route_upload(self, query: Dict[str, list]) -> None:
         """POST multipart/form-data: поле file + ?user=&message2=."""
@@ -1731,14 +2108,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"ok": False, "error": "rate_limited",
                                     "detail": "слишком много загрузок, подождите немного"}, 429)
 
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except (TypeError, ValueError):
-            length = 0
-        if length <= 0 or length > 30 * 1024 * 1024:
+        raw, body_error = self._read_multipart_body(MAX_UPLOAD_BODY)
+        if body_error:
+            status = 413 if body_error == "too_large" else 400
             return self._send_json({"ok": False, "error": "bad_size",
-                                    "detail": "файл больше 25 МБ"}, 400)
-        raw = self.rfile.read(length)
+                                    "detail": "файл больше 25 МБ"}, status)
         content_type = self.headers.get("Content-Type") or ""
         if "multipart/form-data" not in content_type:
             return self._send_json({"ok": False, "error": "bad_request",
@@ -1780,14 +2154,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"ok": False, "error": "rate_limited",
                                     "detail": "слишком много загрузок, подождите немного"}, 429)
 
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except (TypeError, ValueError):
-            length = 0
-        if length <= 0 or length > 6 * 1024 * 1024:
+        raw, body_error = self._read_multipart_body(MAX_AVATAR_BODY)
+        if body_error:
+            status = 413 if body_error == "too_large" else 400
             return self._send_json({"ok": False, "error": "bad_size",
-                                    "detail": "аватар больше 5 МБ"}, 400)
-        raw = self.rfile.read(length)
+                                    "detail": "аватар больше 5 МБ"}, status)
         content_type = self.headers.get("Content-Type") or ""
         if "multipart/form-data" not in content_type:
             return self._send_json({"ok": False, "error": "bad_request",
@@ -1882,7 +2253,11 @@ def build_server(config: Dict[str, Any], quiet: bool = False) -> ThreadingHTTPSe
     Handler.quiet = quiet
     host = config.get("host", "127.0.0.1")
     port = int(config.get("port", 8080))
-    httpd = MessengerHTTPServer((host, port), Handler)
+    try:
+        httpd = MessengerHTTPServer((host, port), Handler)
+    except Exception:
+        app.close()
+        raise
     httpd.daemon_threads = True
     return httpd
 
@@ -1940,6 +2315,9 @@ def main() -> None:
     finally:
         httpd.shutdown()
         httpd.server_close()
+        if Handler.app is not None:
+            Handler.app.close()
+            Handler.app = None
         if manager is not None:
             manager.stop()
 

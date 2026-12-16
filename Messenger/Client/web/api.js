@@ -47,6 +47,26 @@
     id: read(STORE_ID, '')
   };
 
+  // Blob-URL для вложений. localtunnel (и похожие туннели) могут отдать
+  // защитную HTML-страницу обычному <img src>, потому что браузер не умеет
+  // добавлять к нему служебный заголовок. Поэтому вложения загружаются через
+  // fetch с этим заголовком и показываются уже как локальные blob-URL.
+  const FILE_CACHE_LIMIT = 80;
+  const fileUrlCache = new Map();
+
+  function clearFileUrlCache() {
+    fileUrlCache.forEach(function (entry) {
+      if (entry && entry.url) {
+        URL.revokeObjectURL(entry.url);
+      } else if (entry && entry.promise) {
+        entry.promise.then(function (result) {
+          URL.revokeObjectURL(result.url);
+        }).catch(function () { /* уже обработано вызывающим кодом */ });
+      }
+    });
+    fileUrlCache.clear();
+  }
+
   function clearAuthState() {
     state.token = '';
     state.user = '';
@@ -54,6 +74,7 @@
     write(STORE_TOKEN, '');
     write(STORE_USER, '');
     write(STORE_ID, '');
+    clearFileUrlCache();
   }
 
   // Настольное приложение открывает страницу как ?api=http://127.0.0.1:8080 —
@@ -106,8 +127,14 @@
         return state.base;
       }
     } catch (e) { /* локального сервера нет — уходим на публичный */ }
+    if (state.base !== PUBLIC_API) {
+      // Токен выдан конкретным сервером. Переносить его на другой адрес
+      // нельзя даже при одинаковом имени аккаунта.
+      clearAuthState();
+    }
     state.base = PUBLIC_API;
     write(STORE_API, state.base);
+    await saveSession();
     return state.base;
   }
 
@@ -118,25 +145,45 @@
   // переживает перезапуск приложения и очистку профиля браузера.
   async function saveSession() {
     try {
-      await fetch('/__session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: state.token, user: state.user,
-                               id: state.id, base: state.base })
-      });
+      const controller = new AbortController();
+      const timer = setTimeout(function () { controller.abort(); }, 3000);
+      try {
+        await fetch('/__session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: state.token, user: state.user,
+                                 id: state.id, base: state.base }),
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timer);
+      }
     } catch (e) { /* страница открыта не через desktop.py — не страшно */ }
   }
 
   async function restoreSession() {
     try {
-      const response = await fetch('/__session', { cache: 'no-store' });
+      const controller = new AbortController();
+      const timer = setTimeout(function () { controller.abort(); }, 3000);
+      let response;
+      try {
+        response = await fetch('/__session', { cache: 'no-store', signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
       const data = await response.json();
       if (data && data.token && data.user) {
         const sessionBase = data.base ? normalizeBase(data.base) : '';
-        // Адрес из ?api=... или сохранённой сессии должен совпадать с адресом
-        // сервера, выдавшего токен. Иначе токен утечёт на другой сервер.
-        if (sessionBase && sessionBase !== state.base) return false;
-        if (fromUrl && !sessionBase) return false;
+        // Токен восстанавливается только вместе с тем API, который его выдал.
+        // Старая сессия без base небезопасна: её нельзя угадывать по текущему
+        // адресу, иначе bearer-токен может уйти на другой сервер.
+        if (!sessionBase || sessionBase !== state.base) {
+          // Сессия desktop относится к другому серверу. Удаляем и localStorage:
+          // иначе старый bearer-токен остался бы активен для текущего API.
+          clearAuthState();
+          await saveSession();
+          return false;
+        }
         state.token = data.token;
         state.user = data.user;
         state.id = data.id || '';
@@ -162,6 +209,97 @@
     return { ok: false, error: (data && data.error) || 'unauthorized', status: 401 };
   }
 
+  async function fileBlob(id, expectedMime) {
+    const fileId = String(id || '');
+    if (!fileId) throw new Error('у вложения нет идентификатора');
+
+    const controller = new AbortController();
+    const timer = setTimeout(function () { controller.abort(); }, 30000);
+    const headers = {
+      'Accept': '*/*',
+      'bypass-tunnel-reminder': 'true',
+      'serveo-skip-browser-warning': 'true',
+      'X-Pinggy-No-Screen': 'true'
+    };
+    if (state.token) headers.Authorization = 'Bearer ' + state.token;
+
+    let response;
+    try {
+      response = await fetch(state.base + '/api/file?id=' + encodeURIComponent(fileId), {
+        headers: headers,
+        cache: 'no-store',
+        signal: controller.signal
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    let data = {};
+    if (response.status === 401) {
+      const raw = await response.text();
+      try { data = raw ? JSON.parse(raw) : {}; } catch (e) { data = {}; }
+      handleUnauthorized(data);
+      throw new Error('сессия вложения истекла');
+    }
+    if (!response.ok) {
+      let detail = 'HTTP ' + response.status;
+      try {
+        const raw = await response.text();
+        const parsed = raw ? JSON.parse(raw) : {};
+        detail = parsed.detail || parsed.error || detail;
+      } catch (e) { /* ответ не JSON */ }
+      throw new Error(detail);
+    }
+
+    const blob = await response.blob();
+    const contentType = String(response.headers.get('Content-Type') || blob.type || '')
+      .split(';', 1)[0].trim().toLowerCase();
+    // Защитная страница localtunnel приходит как text/html. Её нельзя
+    // выдавать за фотографию или голосовое сообщение.
+    if (contentType === 'text/html' || contentType === 'application/xhtml+xml') {
+      throw new Error('туннель вернул защитную страницу вместо вложения');
+    }
+    const expected = String(expectedMime || '').split(';', 1)[0].trim().toLowerCase();
+    if (expected.indexOf('image/') === 0) {
+      const safeImages = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp'];
+      if (safeImages.indexOf(contentType) === -1) {
+        throw new Error('сервер не подтвердил безопасный формат изображения');
+      }
+    }
+    return { blob: blob, type: contentType };
+  }
+
+  async function fileObjectUrl(id, expectedMime) {
+    const key = state.base + '|' + String(id || '') + '|' + String(expectedMime || '');
+    let entry = fileUrlCache.get(key);
+    if (entry) return entry.promise;
+
+    entry = { url: '', promise: null };
+    entry.promise = fileBlob(id, expectedMime).then(function (result) {
+      entry.url = URL.createObjectURL(result.blob);
+      while (fileUrlCache.size > FILE_CACHE_LIMIT) {
+        const oldestKey = fileUrlCache.keys().next().value;
+        const oldest = fileUrlCache.get(oldestKey);
+        fileUrlCache.delete(oldestKey);
+        if (oldest && oldest.url) {
+          URL.revokeObjectURL(oldest.url);
+        } else if (oldest && oldest.promise) {
+          oldest.promise.then(function (value) {
+            URL.revokeObjectURL(value.url);
+          }).catch(function () { /* ошибка уже сообщена пользователю */ });
+        }
+      }
+      return { url: entry.url, blob: result.blob, type: result.type };
+    });
+    fileUrlCache.set(key, entry);
+    try {
+      return await entry.promise;
+    } catch (err) {
+      if (fileUrlCache.get(key) === entry) fileUrlCache.delete(key);
+      throw err;
+    }
+  }
+
   async function request(method, path, options) {
     const opts = options || {};
     const url = state.base + path + (opts.query ? '?' + opts.query : '');
@@ -182,24 +320,31 @@
     }
 
     const retries = opts.retries === undefined ? 3 : opts.retries;
+    const timeoutMs = opts.timeout || 15000;
     let lastError = null;
     for (let attempt = 0; attempt <= retries; attempt++) {
       let response;
+      let raw = '';
+      const controller = new AbortController();
+      const timer = setTimeout(function () { controller.abort(); }, timeoutMs);
       try {
         response = await fetch(url, {
           method: method,
           headers: headers,
           body: body,
-          cache: 'no-store'
+          cache: 'no-store',
+          signal: controller.signal
         });
+        raw = await response.text();
       } catch (err) {
         lastError = { ok: false, error: 'network', detail: String(err && err.message || err) };
         if (attempt < retries) { await sleep(500 * (attempt + 1)); continue; }
         return lastError;
+      } finally {
+        clearTimeout(timer);
       }
 
       let data = {};
-      const raw = await response.text();
       if (raw) {
         try { data = JSON.parse(raw); } catch (e) { data = { raw: raw.slice(0, 300) }; }
       }
@@ -227,6 +372,30 @@
       parts.push(encodeURIComponent(key) + '=' + encodeURIComponent(value));
     });
     return parts.join('&');
+  }
+
+  async function multipartRequest(url, headers, form, timeoutMs) {
+    const controller = new AbortController();
+    const timer = setTimeout(function () { controller.abort(); }, timeoutMs || 120000);
+    let response;
+    let raw = '';
+    try {
+      response = await fetch(url, {
+        method: 'POST', headers: headers, body: form, signal: controller.signal
+      });
+      raw = await response.text();
+    } catch (err) {
+      return { ok: false, error: 'network', detail: String(err && err.message || err) };
+    } finally {
+      clearTimeout(timer);
+    }
+    let data = {};
+    try { data = raw ? JSON.parse(raw) : {}; }
+    catch (e) { data = { raw: raw.slice(0, 200) }; }
+    if (response.status === 401) return handleUnauthorized(data);
+    data.status = response.status;
+    if (typeof data.ok === 'undefined') data.ok = response.ok;
+    return data;
   }
 
   const Api = {
@@ -308,7 +477,9 @@
 
     inbox: function (after) {
       return request('GET', '/api/inbox', {
-        query: query({ user: state.user, wait: 0, after: after })
+        query: query({ user: state.user, wait: 0, after: after }),
+        retries: 0,
+        timeout: 8000
       });
     },
 
@@ -318,9 +489,12 @@
       });
     },
 
-    hideMessage: function (target, mid) {
+    hideMessage: function (target, mid, author) {
       return request('POST', '/api/message/hide', {
-        body: { user: state.user, message2: target, mid: mid }
+        body: {
+          user: state.user, message2: target, mid: mid,
+          author: author || ''
+        }
       });
     },
 
@@ -345,15 +519,21 @@
       });
     },
 
-    deleteMessage: function (target, mid) {
+    deleteMessage: function (target, mid, author) {
       return request('POST', '/api/message/delete', {
-        body: { user: state.user, message2: target, mid: mid }
+        body: {
+          user: state.user, message2: target, mid: mid,
+          author: author || ''
+        }
       });
     },
 
     fileUrl: function (id) {
       return state.base + '/api/file?id=' + encodeURIComponent(id);
     },
+
+    fileBlob: fileBlob,
+    fileObjectUrl: fileObjectUrl,
 
     upload: async function (file, target) {
       const form = new FormData();
@@ -367,18 +547,7 @@
         'X-Pinggy-No-Screen': 'true'
       };
       if (state.token) headers.Authorization = 'Bearer ' + state.token;
-      let response;
-      try {
-        response = await fetch(url, { method: 'POST', headers: headers, body: form });
-      } catch (err) {
-        return { ok: false, error: 'network', detail: String(err) };
-      }
-      const raw = await response.text();
-      let data = {};
-      try { data = raw ? JSON.parse(raw) : {}; } catch (e) { data = { raw: raw.slice(0, 200) }; }
-      if (response.status === 401) return handleUnauthorized(data);
-      data.status = response.status;
-      if (typeof data.ok === 'undefined') data.ok = response.ok;
+      const data = await multipartRequest(url, headers, form, 120000);
       if (data.ok && data.file) data.file.url = Api.fileUrl(data.file.id);
       return data;
     },
@@ -395,19 +564,7 @@
         'X-Pinggy-No-Screen': 'true'
       };
       if (state.token) headers.Authorization = 'Bearer ' + state.token;
-      let response;
-      try {
-        response = await fetch(url, { method: 'POST', headers: headers, body: form });
-      } catch (err) {
-        return { ok: false, error: 'network', detail: String(err) };
-      }
-      const raw = await response.text();
-      let data = {};
-      try { data = raw ? JSON.parse(raw) : {}; } catch (e) { data = { raw: raw.slice(0, 200) }; }
-      if (response.status === 401) return handleUnauthorized(data);
-      data.status = response.status;
-      if (typeof data.ok === 'undefined') data.ok = response.ok;
-      return data;
+      return multipartRequest(url, headers, form, 60000);
     },
 
     deleteFile: function (id) {

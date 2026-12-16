@@ -68,22 +68,26 @@ def sniff_image_type(data: bytes) -> str:
 
 
 def is_image(content_type: str, filename: str) -> bool:
+    """Картинкой считается только файл с подтверждённым растровым MIME."""
     ctype = str(content_type or "").lower().split(";", 1)[0].strip()
-    if ctype in _SAFE_IMAGE_TYPES:
-        return True
-    return os.path.splitext(str(filename).lower())[1] in (
-        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"
-    )
+    return ctype in _SAFE_IMAGE_TYPES
 
 
 def safe_content_type(content_type: str, filename: str, data: bytes = b"") -> str:
-    """Не позволяет выдавать активные HTML/SVG-файлы как исполняемый контент."""
+    """Не позволяет выдавать активные HTML/SVG-файлы как исполняемый контент.
+
+    MIME-тип, присланный клиентом, не считается доказательством: изображением
+    файл становится только после проверки сигнатуры. Иначе HTML, названный
+    ``photo.png``, получил бы ``image/png`` и inline-режим отображения.
+    """
     supplied = str(content_type or "").lower().split(";", 1)[0].strip()
     guessed = mimetypes.guess_type(str(filename or ""))[0] or ""
     sniffed = sniff_image_type(data)
     if sniffed:
         return sniffed
     if supplied in _ACTIVE_TYPES or guessed in _ACTIVE_TYPES:
+        return "application/octet-stream"
+    if supplied in _SAFE_IMAGE_TYPES or guessed in _SAFE_IMAGE_TYPES:
         return "application/octet-stream"
     if supplied.startswith("image/svg+xml"):
         return "application/octet-stream"

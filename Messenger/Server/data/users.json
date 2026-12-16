@@ -3,13 +3,13 @@
     {
       "id": "0001",
       "user": "Mognul",
-      "password": "pbkdf2_sha256$200000$ede576b32bc249c7800ed00b7655f5e7$68ff683964724228a35411ff39002f2b12df55b78cfa8b38c2f5a7e09eb4174f",
+      "password": "pbkdf2_sha256$200000$43ab382c0dbbe4513148d10b2eac30f2$58440ad69cbca5dbf9597e573cf8ef315678e57584a279873639a369b59707f5",
       "created": "2026-12-12T12:00:00+03:00"
     },
     {
       "id": "0002",
       "user": "sigma",
-      "password": "pbkdf2_sha256$200000$5eebdd82352e17112c2d34bd4e503aba$6abe0cbe0baf7c226cbf0d0f9d9b67cfc2ba4eeba0b899cadbc6b9a5feac373f",
+      "password": "pbkdf2_sha256$200000$0a1fcba122c405002cfdb0a1bd4890d2$7ff263c6754eeda5299a256efad7dbafed118fb6404b0921387279badeaf74f3",
       "created": "2026-12-12T12:00:01+03:00"
     },
     {

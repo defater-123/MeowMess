@@ -19,7 +19,7 @@ import sys
 import threading
 
 from console import setup_console
-from server import DATA_DIR, build_server, load_config
+from server import DATA_DIR, Handler, build_server, load_config
 from storage import read_json_file, write_json_file
 
 
@@ -89,6 +89,9 @@ def main(argv=None) -> int:
     finally:
         httpd.shutdown()
         httpd.server_close()
+        if Handler.app is not None:
+            Handler.app.close()
+            Handler.app = None
         if manager is not None:
             manager.stop()
     return 0

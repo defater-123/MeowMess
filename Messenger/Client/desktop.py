@@ -32,6 +32,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from version import APP_VERSION
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 FROZEN = bool(getattr(sys, "frozen", False))
 if FROZEN:
@@ -43,6 +45,7 @@ else:
     WEB_DIR = os.path.join(BASE_DIR, "web")
 SERVER_DIR = os.path.abspath(os.path.join(BASE_DIR, "..", "Server"))
 DEFAULT_API = "http://127.0.0.1:8080"
+PUBLIC_API = "https://meowmess-opak6-2026.loca.lt"
 
 # Профиль браузера хранится в LOCALAPPDATA, а не в TEMP: так логин (токен
 # в localStorage) сохраняется между перезапусками и обновлениями приложения.
@@ -254,6 +257,76 @@ def hidden_console() -> dict:
     }
 
 
+def updater_api_candidates(api: str) -> list[str]:
+    """Адреса, которые updater проверяет при запуске клиента."""
+    candidates: list[str] = []
+
+    def add(value: str) -> None:
+        value = str(value or "").strip().rstrip("/")
+        if not value:
+            return
+        if not value.startswith(("http://", "https://")):
+            value = "http://" + value
+        if value not in candidates:
+            candidates.append(value)
+
+    add(api)
+    try:
+        with open(SESSION_FILE_PATH, "r", encoding="utf-8") as fh:
+            session = json.load(fh)
+        if isinstance(session, dict):
+            add(str(session.get("base") or ""))
+    except Exception:
+        pass
+    add(DEFAULT_API)
+    add(PUBLIC_API)
+    return candidates
+
+
+def start_updater(api: str) -> subprocess.Popen | None:
+    """Запускает отдельный Updater.exe рядом с настольным клиентом."""
+    if FROZEN:
+        command = [os.path.join(BASE_DIR, "Updater.exe")]
+        target = os.path.abspath(sys.executable)
+    else:
+        command = [sys.executable, "-u", os.path.join(BASE_DIR, "updater.py")]
+        target = os.path.abspath(os.path.join(BASE_DIR, "dist", "MeowMess.exe"))
+
+    if FROZEN and not os.path.isfile(command[0]):
+        log_line("  Updater.exe не найден рядом с клиентом — обновление отключено")
+        return None
+
+    for candidate in updater_api_candidates(api):
+        command.extend(["--api", candidate])
+    command.extend([
+        "--current-version", APP_VERSION,
+        "--client-pid", str(os.getpid()),
+        "--target-exe", target,
+    ])
+
+    flags = 0
+    if os.name == "nt":
+        if FROZEN:
+            flags = (getattr(subprocess, "DETACHED_PROCESS", 0) |
+                     getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+        else:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        process = subprocess.Popen(
+            command,
+            cwd=BASE_DIR,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=flags,
+        )
+        log_line(f"  обновлятор запущен (PID {process.pid})")
+        return process
+    except Exception as exc:
+        log_line(f"  не удалось запустить обновлятор: {exc}")
+        return None
+
+
 def app_window_alive() -> bool:
     """Живо ли окно приложения."""
     if os.name != "nt":
@@ -319,8 +392,8 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="MeowMess — настольное приложение")
     parser.add_argument("--port", type=int, default=0,
                         help="порт локального сервера интерфейса (0 — свободный)")
-    parser.add_argument("--api", default=DEFAULT_API,
-                        help="адрес сервера мессенджера")
+    parser.add_argument("--api", default=None,
+                        help="адрес сервера мессенджера (по умолчанию — автоопределение)")
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=860)
     parser.add_argument("--no-window", action="store_true",
@@ -329,6 +402,8 @@ def parse_args(argv=None):
                         help="не запускать сервер мессенджера")
     parser.add_argument("--native", action="store_true",
                         help="только нативное окно pywebview (без браузера)")
+    parser.add_argument("--no-updater", action="store_true",
+                        help="не запускать отдельный обновлятор")
     return parser.parse_args(argv)
 
 
@@ -343,7 +418,10 @@ def main(argv=None) -> int:
             pass
 
     args = parse_args(argv)
-    api = args.api.rstrip("/")
+    explicit_api = str(args.api or "").strip().rstrip("/")
+    if explicit_api and not explicit_api.startswith(("http://", "https://")):
+        explicit_api = "http://" + explicit_api
+    api = explicit_api or DEFAULT_API
     migrate_legacy_session()
 
     if FROZEN:
@@ -377,7 +455,9 @@ def main(argv=None) -> int:
         except Exception:
             time.sleep(0.05)
 
-    if FROZEN:
+    if FROZEN and not explicit_api:
+        # Переносимый клиент без явно указанного адреса сам выбирает локальный
+        # или публичный сервер. Явный --api всегда имеет приоритет.
         url = f"http://127.0.0.1:{port}/"
     else:
         url = f"http://127.0.0.1:{port}/" + "?" + urllib.parse.urlencode({"api": api})
@@ -400,6 +480,8 @@ def main(argv=None) -> int:
         except KeyboardInterrupt:
             pass
     else:
+        if not args.no_updater:
+            start_updater(api)
         open_window(url, args.width, args.height)
         wait_app_window()
 

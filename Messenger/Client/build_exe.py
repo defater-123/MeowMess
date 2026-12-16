@@ -3,10 +3,11 @@
 
     py build_exe.py
 
-Результат: dist/MeowMess.exe — переносимый клиент. Внутри лежат Python,
-веб-интерфейс и локальный HTTP-сервер. Внешние зависимости: установленный
-Edge или Chrome (в них открывается окно приложения) и сам сервер MeowMess
-(локальный или постоянный публичный адрес — клиент опреденит его сам).
+Результат: dist/MeowMess.exe — переносимый клиент и dist/Updater.exe —
+отдельный фоновый обновлятор. Внутри клиента лежат Python, веб-интерфейс
+и локальный HTTP-сервер. Внешние зависимости: установленный Edge или Chrome
+(в них открывается окно приложения) и сам сервер MeowMess (локальный или
+постоянный публичный адрес — клиент определит его сам).
 """
 
 from __future__ import annotations
@@ -50,7 +51,9 @@ def main() -> int:
     if os.path.isfile(exe):
         print(f"  Размер: {os.path.getsize(exe) / 1024 / 1024:.1f} МБ")
     print("=" * 64)
-    return 0
+
+    from build_updater import main as build_updater
+    return build_updater()
 
 
 if __name__ == "__main__":

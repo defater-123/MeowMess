@@ -89,10 +89,15 @@ class SessionStore:
 
     def __init__(self, ttl: int = SESSION_TTL, path: Optional[str] = None) -> None:
         self._sessions: Dict[str, tuple] = {}
-        self._ttl = ttl
+        self._ttl = max(0, int(ttl))
         self._path = path
         self._lock = threading.RLock()
         self._load()
+
+    @property
+    def expires_in(self) -> int:
+        """TTL нового токена в секундах."""
+        return self._ttl
 
     def _load(self) -> None:
         if not self._path:
@@ -107,7 +112,7 @@ class SessionStore:
                 try:
                     user = str(entry[0])
                     expires = float(entry[1])
-                except (TypeError, ValueError, IndexError):
+                except (KeyError, TypeError, ValueError, IndexError):
                     continue
                 if user and expires > now:
                     self._sessions[str(token)] = (user, expires)
@@ -133,7 +138,7 @@ class SessionStore:
         token = secrets.token_urlsafe(32)
         with self._lock:
             now = time.time()
-            expired = [key for key, (_, expires) in self._sessions.items() if expires < now]
+            expired = [key for key, (_, expires) in self._sessions.items() if expires <= now]
             for key in expired:
                 self._sessions.pop(key, None)
             self._sessions[token] = (str(user), now + self._ttl)
@@ -148,25 +153,28 @@ class SessionStore:
             if not entry:
                 return None
             user, expires = entry
-            if expires < time.time():
+            if expires <= time.time():
                 self._sessions.pop(token, None)
                 self._save()
                 return None
             return user
 
-    def revoke(self, token: str) -> None:
+    def revoke(self, token: str) -> bool:
+        """Отзывает токен. Возвращает False, если его уже не было."""
         if not token:
-            return
+            return False
         with self._lock:
-            if self._sessions.pop(token, None) is not None:
-                self._save()
+            if self._sessions.pop(token, None) is None:
+                return False
+            self._save()
+            return True
 
     def cleanup(self) -> None:
         now = time.time()
         with self._lock:
             expired = [
                 token for token, (_, expires) in self._sessions.items()
-                if expires < now
+                if expires <= now
             ]
             for token in expired:
                 self._sessions.pop(token, None)

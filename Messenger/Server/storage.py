@@ -98,6 +98,7 @@ class JSONStore:
 
 
 _PROCESS_LOCKS: Dict[str, "DataDirectoryLock"] = {}
+_PROCESS_LOCKS_GUARD = threading.Lock()
 
 
 class DataDirectoryLock:
@@ -113,42 +114,61 @@ class DataDirectoryLock:
         self.path = os.path.join(self.directory, "server.lock")
         self._fh = None
 
+    @staticmethod
+    def _key(directory: str) -> str:
+        # realpath закрывает обход блокировки через другой путь/symlink.
+        return os.path.normcase(os.path.realpath(os.path.abspath(directory)))
+
     def acquire(self) -> "DataDirectoryLock":
-        key = os.path.normcase(self.directory)
-        existing = _PROCESS_LOCKS.get(key)
-        if existing is not None:
-            return existing
-        os.makedirs(self.directory, exist_ok=True)
-        fh = open(self.path, "a+")
-        try:
-            if msvcrt is not None:
-                fh.seek(0)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-            elif fcntl is not None:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except Exception as exc:
-            fh.close()
-            raise RuntimeError(
-                f"папка данных {self.directory} уже используется другим процессом"
-            ) from exc
-        self._fh = fh
-        _PROCESS_LOCKS[key] = self
-        return self
+        key = self._key(self.directory)
+        with _PROCESS_LOCKS_GUARD:
+            if key in _PROCESS_LOCKS:
+                raise RuntimeError(
+                    f"папка данных {self.directory} уже используется другим процессом"
+                )
+            os.makedirs(self.directory, exist_ok=True)
+            fh = open(self.path, "a+b")
+            try:
+                if msvcrt is not None:
+                    # msvcrt.locking работает с байтами, поэтому пустой lock-файл
+                    # должен содержать хотя бы один байт.
+                    fh.seek(0, os.SEEK_END)
+                    if fh.tell() == 0:
+                        fh.write(b"\0")
+                        fh.flush()
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                elif fcntl is not None:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except Exception as exc:
+                fh.close()
+                raise RuntimeError(
+                    f"папка данных {self.directory} уже используется другим процессом"
+                ) from exc
+            self._fh = fh
+            _PROCESS_LOCKS[key] = self
+            return self
 
     def release(self) -> None:
-        if self._fh is None:
+        fh = self._fh
+        if fh is None:
             return
-        try:
-            if msvcrt is not None:
-                self._fh.seek(0)
-                msvcrt.locking(self._fh.fileno(), msvcrt.LK_UNLCK, 1)
-            elif fcntl is not None:
-                fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
-            self._fh.close()
-        except Exception:
-            pass
         self._fh = None
-        _PROCESS_LOCKS.pop(os.path.normcase(self.directory), None)
+        with _PROCESS_LOCKS_GUARD:
+            try:
+                if msvcrt is not None:
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                elif fcntl is not None:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except Exception:
+                pass
+            finally:
+                try:
+                    fh.close()
+                except Exception:
+                    pass
+                _PROCESS_LOCKS.pop(self._key(self.directory), None)
 
 
 def write_json_file(path: str, payload: Any) -> None:

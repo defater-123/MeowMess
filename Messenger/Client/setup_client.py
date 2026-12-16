@@ -21,8 +21,10 @@ import sys
 import winreg
 from typing import List
 
+from version import APP_VERSION
+
 APP_NAME = "MeowMess"
-VERSION = "1.0"
+VERSION = APP_VERSION
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MeowMess"
 
 
@@ -41,10 +43,10 @@ def hide_flags() -> dict:
     return {"creationflags": subprocess.CREATE_NO_WINDOW, "startupinfo": info}
 
 
-def bundled_exe() -> str:
+def bundled_exe(name: str = "MeowMess.exe") -> str:
     if getattr(sys, "frozen", False):
-        return os.path.join(getattr(sys, "_MEIPASS", ""), "MeowMess.exe")
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "dist", "MeowMess.exe")
+        return os.path.join(getattr(sys, "_MEIPASS", ""), name)
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "dist", name)
 
 
 def desktop_dir() -> str:
@@ -104,13 +106,17 @@ def write_uninstaller(install_dir: str, shortcuts: List[str]) -> None:
 
 
 def install(install_dir: str, want_desktop: bool, want_start: bool, run: bool) -> str:
-    src = bundled_exe()
+    src = bundled_exe("MeowMess.exe")
+    updater_src = bundled_exe("Updater.exe")
     if not os.path.isfile(src):
         raise FileNotFoundError(f"Не найден MeowMess.exe: {src}")
+    if not os.path.isfile(updater_src):
+        raise FileNotFoundError(f"Не найден Updater.exe: {updater_src}")
 
     os.makedirs(install_dir, exist_ok=True)
     target = os.path.join(install_dir, "MeowMess.exe")
     shutil.copy2(src, target)
+    shutil.copy2(updater_src, os.path.join(install_dir, "Updater.exe"))
 
     shortcuts = []
     if want_desktop:

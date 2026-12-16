@@ -1,4 +1,5 @@
 bin/
+updates/
 data/*.tmp
 data/*.broken-*
 data/sessions.json

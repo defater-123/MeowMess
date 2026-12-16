@@ -15,6 +15,7 @@ import base64
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -106,7 +107,8 @@ def raw_request(base: str, path: str, timeout: int = 30):
         return exc.code, dict(exc.headers.items()), exc.read()
 
 
-def run_tests(base: str, data_dir: str | None = None) -> None:
+def run_tests(base: str, data_dir: str | None = None,
+              update_test: bool = False) -> None:
     from auth import hash_password
 
     suffix = uuid.uuid4().hex[:8]
@@ -121,7 +123,7 @@ def run_tests(base: str, data_dir: str | None = None) -> None:
     alice_id = data.get("id", "")
 
     status, data = request(base, "POST", "/api/register", {"user": alice, "password": password})
-    check("повторная регистрация отклонена", status == 400 and data.get("error") == "user_exists")
+    check("повторная регистрация отклонена", status == 409 and data.get("error") == "user_exists")
 
     status, data = request(base, "POST", "/api/register", {"user": bob, "password": password})
     check("второй юзер создан", status == 200 and data.get("ok"), str(data))
@@ -276,15 +278,15 @@ def run_tests(base: str, data_dir: str | None = None) -> None:
     status, data = request(base, "GET", "/api/dialogs", token=bob_token)
     alice_dialog = next((d for d in data.get("direct", [])
                          if str(d.get("peer", "")).lower() == alice.lower()), {})
-    check("входящие снимают счётчик непрочитанных",
-          int(alice_dialog.get("unread", 0)) == 0, str(alice_dialog))
+    check("inbox сам по себе не снимает непрочитанные",
+          int(alice_dialog.get("unread", 0)) > 0, str(alice_dialog))
     status, data = request(base, "GET",
                            f"/api/history?with=user/{alice}", token=bob_token)
     check("история доступна получателю", status == 200 and data.get("ok"), str(data)[:200])
     status, data = request(base, "GET", "/api/dialogs", token=bob_token)
     alice_dialog = next((d for d in data.get("direct", [])
                          if str(d.get("peer", "")).lower() == alice.lower()), {})
-    check("прочитанный чат сбрасывает счётчик",
+    check("прочитанная история сбрасывает счётчик",
           int(alice_dialog.get("unread", 0)) == 0, str(alice_dialog))
 
     print("\n5) История")
@@ -313,7 +315,7 @@ def run_tests(base: str, data_dir: str | None = None) -> None:
         "mid": envelope["mid"], "message": "Попытка чужого изменения",
     }, token=bob_token)
     check("чужой пользователь не может редактировать сообщение",
-          status == 400 and data.get("error") == "not_author", str(data))
+          status == 403 and data.get("error") == "not_author", str(data))
 
     status, data = request(base, "POST", "/api/message/delete", {
         "user": alice, "password": password, "message2": f"user/{bob}",
@@ -363,6 +365,25 @@ def run_tests(base: str, data_dir: str | None = None) -> None:
     check("в истории два сообщения с одинаковым mid от разных авторов",
           len(same_mid) == 2, str(same_mid)[:200])
 
+    # Скрытие должно различать авторов с одинаковым mid.
+    status, data = request(base, "POST", "/api/message/hide",
+                           {"message2": f"group/{group}", "mid": shared_mid,
+                            "author": bob}, token=bob_token)
+    check("скрытие у себя принимает автора с одинаковым mid",
+          status == 200 and data.get("ok"), str(data))
+    status, data = request(base, "GET",
+                           f"/api/history?with=group/{group}&limit=100", token=bob_token)
+    visible_shared = [m for m in data.get("messages", []) if m.get("mid") == shared_mid]
+    check("скрытие одного автора не скрывает сообщение другого",
+          len(visible_shared) == 1 and
+          visible_shared[0].get("user", "").lower() == alice.lower(),
+          str(visible_shared)[:200])
+    status, data = request(base, "GET",
+                           f"/api/history?with=group/{group}&limit=100", token=token)
+    check("скрытое сообщение скрыто только у выбранного пользователя",
+          len([m for m in data.get("messages", []) if m.get("mid") == shared_mid]) == 2,
+          str(data)[:200])
+
     status, data = request(base, "POST", "/api/send",
                             {"user": bob, "id": bob_id, "password": password,
                              "message2": f"group/{group}",
@@ -391,7 +412,8 @@ def run_tests(base: str, data_dir: str | None = None) -> None:
     disposition = str(headers.get("Content-Disposition", "")).lower()
     check("HTML скачивается, а не открывается как страница",
           status == 200 and disposition.startswith("attachment") and
-          "sandbox" in str(headers.get("Content-Security-Policy", "")),
+          "sandbox" in str(headers.get("Content-Security-Policy", "")) and
+          headers.get("Access-Control-Allow-Origin") == "*",
           disposition)
 
     status, data = request(base, "GET",
@@ -457,7 +479,7 @@ def run_tests(base: str, data_dir: str | None = None) -> None:
     status, data = request(base, "POST", "/api/group/clear_history",
                             {"user": bob, "password": password, "group": group})
     check("не-создатель не может очистить историю группы",
-          status == 400 and data.get("error") == "not_owner", str(data))
+          status == 403 and data.get("error") == "not_owner", str(data))
 
     clear_mid = f"selftest-{suffix}-direct-clear"
     status, data = request(base, "POST", "/api/send",
@@ -483,7 +505,8 @@ def run_tests(base: str, data_dir: str | None = None) -> None:
     check("сообщение перед локальной очисткой отправлено",
           status == 200 and data.get("ok"), str(data))
     status, data = request(base, "POST", "/api/message/hide",
-                           {"message2": f"user/{alice}", "mid": local_mid}, token=bob_token)
+                           {"message2": f"user/{alice}", "mid": local_mid,
+                            "author": alice}, token=bob_token)
     check("сообщение скрыто только у получателя", status == 200 and data.get("ok"), str(data))
     status, data = request(base, "GET",
                            f"/api/history?with=user/{alice}", token=bob_token)
@@ -536,6 +559,167 @@ def run_tests(base: str, data_dir: str | None = None) -> None:
     status, data = request(base, "GET", "/api/dialogs", token=token)
     check("отозванный токен больше не работает", status == 401, str(data))
 
+    print("\n8) Имена архивов")
+    import archive as archive_module
+    check("группа не совпадает с личным чатом",
+          archive_module.group_file("z") != archive_module.direct_file("group", "z"))
+    check("пары с дефисом не совпадают",
+          archive_module.direct_file("a-b", "c") != archive_module.direct_file("a", "b-c"))
+    check("разделитель пары кодируется",
+          archive_module.direct_file("a~b", "c") != archive_module.direct_file("a", "b~c"),
+          archive_module.direct_file("a~b", "c"))
+
+    if update_test:
+        print("\n9) Обновление клиента")
+        import update_store as update_store_module
+
+        client_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Client"))
+        if client_dir not in sys.path:
+            sys.path.insert(0, client_dir)
+        import updater as client_updater
+
+        fake_exe = b"MZ" + (b"meowmess-update-test" * 100)
+        source_exe = os.path.join(tempfile.gettempdir(), f"meowmess-update-{suffix}.exe")
+        with open(source_exe, "wb") as fh:
+            fh.write(fake_exe)
+        try:
+            manifest = update_store_module.publish(
+                source_exe, "9.9.9", "test update", update_store_module.UPDATE_DIR)
+            status, data = request(base, "GET", "/api/update")
+            check("сервер отдаёт манифест обновления",
+                  status == 200 and data.get("ok") and data.get("version") == "9.9.9" and
+                  data.get("sha256") == manifest["sha256"], str(data))
+            status, headers, body = raw_request(base, "/api/update/download")
+            check("сервер отдаёт сам EXE обновления",
+                  status == 200 and body == fake_exe and
+                  headers.get("Content-Length") == str(len(fake_exe)) and
+                  "attachment" in str(headers.get("Content-Disposition", "")),
+                  f"status={status}, size={len(body)}")
+
+            info = client_updater.fetch_update(base)
+            check("updater читает манифест сервера",
+                  info.version == "9.9.9" and info.size == len(fake_exe) and
+                  info.sha256 == manifest["sha256"], str(info))
+            with tempfile.TemporaryDirectory(prefix="meowmess-updater-") as download_dir:
+                downloaded = client_updater.download_update(info, download_dir)
+                with open(downloaded, "rb") as fh:
+                    downloaded_body = fh.read()
+                check("updater скачивает и проверяет EXE",
+                      downloaded_body == fake_exe and
+                      client_updater.sha256_file(downloaded) == manifest["sha256"],
+                      downloaded)
+
+                # Проверка хеша и размера не должна зависеть от того, что
+                # сервер честно заполнил необязательные поля манифеста.
+                bad_hash = client_updater.UpdateInfo(
+                    version=info.version, url=info.url, sha256="0" * 64,
+                    size=info.size, source_api=info.source_api)
+                try:
+                    client_updater.download_update(bad_hash, download_dir)
+                    bad_hash_rejected = False
+                except RuntimeError:
+                    bad_hash_rejected = True
+                missing_hash = client_updater.UpdateInfo(
+                    version=info.version, url=info.url, sha256="",
+                    size=info.size, source_api=info.source_api)
+                try:
+                    client_updater.download_update(missing_hash, download_dir)
+                    missing_hash_rejected = False
+                except RuntimeError:
+                    missing_hash_rejected = True
+                check("updater требует корректный SHA-256 и размер",
+                      bad_hash_rejected and missing_hash_rejected)
+
+                target = os.path.join(download_dir, "MeowMess.exe")
+                with open(target, "wb") as fh:
+                    fh.write(b"old")
+                client_updater.install_downloaded(downloaded, target)
+                with open(target, "rb") as fh:
+                    installed = fh.read()
+                check("updater атомарно заменяет клиент", installed == fake_exe)
+
+            best, errors = client_updater.fetch_best_update(
+                [base, "http://127.0.0.1:9"], timeout=1.0)
+            check("updater выбирает сервер с последней версией",
+                  best is not None and best.version == "9.9.9", str(errors))
+            check("сравнение версий корректно",
+                  client_updater.is_newer("1.3.0", "1.2.9") and
+                  not client_updater.is_newer("1.3", "1.3.0") and
+                  client_updater.is_newer("2.0", "1.99.99"))
+
+            # timeout=0 у wait_for_process означает «ждать без предела».
+            # Регрессия: старое условие возвращал управление сразу, и ветка
+            # «Позже» устанавливала обновление при ещё живом клиенте.
+            wait_dummy = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(0.8)"])
+            wait_started = time.monotonic()
+            client_updater.wait_for_process(wait_dummy.pid, timeout=0)
+            wait_elapsed = time.monotonic() - wait_started
+            wait_dummy.wait(timeout=5)
+            check("ожидание без таймаута дожидается закрытия клиента",
+                  wait_elapsed >= 0.5, f"elapsed={wait_elapsed:.3f}")
+
+            # Полный сценарий «Позже»: updater ждёт закрытия клиента и только
+            # после этого заменяет EXE. Окно здесь не показываем — выбор
+            # пользователя подменён для автоматического теста.
+            original_app_data = client_updater.app_data_dir
+            original_update_dir = client_updater.update_dir
+            original_window = client_updater.show_update_window
+            original_restart = client_updater.restart_client
+            try:
+                with tempfile.TemporaryDirectory(prefix="meowmess-later-") as flow_dir:
+                    client_updater.app_data_dir = lambda: flow_dir
+                    client_updater.update_dir = lambda: os.path.join(flow_dir, "updates")
+                    client_updater.show_update_window = lambda info, current: "later"
+                    client_updater.restart_client = lambda target, api: None
+                    later_target = os.path.join(flow_dir, "MeowMess.exe")
+                    with open(later_target, "wb") as fh:
+                        fh.write(b"old-client")
+                    dummy = subprocess.Popen(
+                        [sys.executable, "-c", "import time; time.sleep(1.2)"])
+                    result = client_updater.main([
+                        "--api", base,
+                        "--current-version", "1.0.0",
+                        "--client-pid", str(dummy.pid),
+                        "--target-exe", later_target,
+                    ])
+                    dummy.wait(timeout=5)
+                    with open(later_target, "rb") as fh:
+                        later_body = fh.read()
+                    check("«Позже» устанавливает обновление после закрытия клиента",
+                          result == 0 and later_body == fake_exe)
+
+                    client_updater.show_update_window = lambda info, current: "install"
+                    immediate_target = os.path.join(flow_dir, "Immediate.exe")
+                    with open(immediate_target, "wb") as fh:
+                        fh.write(b"old-client")
+                    dummy = subprocess.Popen(
+                        [sys.executable, "-c", "import time; time.sleep(30)"])
+                    result = client_updater.main([
+                        "--api", base,
+                        "--current-version", "1.0.0",
+                        "--client-pid", str(dummy.pid),
+                        "--target-exe", immediate_target,
+                    ])
+                    try:
+                        dummy.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        dummy.kill()
+                    with open(immediate_target, "rb") as fh:
+                        immediate_body = fh.read()
+                    check("«Скачать» сразу закрывает клиент и устанавливает обновление",
+                          result == 0 and immediate_body == fake_exe)
+            finally:
+                client_updater.app_data_dir = original_app_data
+                client_updater.update_dir = original_update_dir
+                client_updater.show_update_window = original_window
+                client_updater.restart_client = original_restart
+        finally:
+            try:
+                os.remove(source_exe)
+            except OSError:
+                pass
+
 
 def main() -> int:
     from console import setup_console
@@ -549,6 +733,7 @@ def main() -> int:
     import archive as archive_module
     import file_store as file_store_module
     import server as server_module
+    import update_store as update_store_module
 
     if temp_dir:
         server_module.DATA_DIR = temp_dir
@@ -556,6 +741,7 @@ def main() -> int:
         archive_module.CHAT_DIR = os.path.join(temp_dir, "cloude", "chat")
         file_store_module.FILES_DIR = os.path.join(temp_dir, "cloude", "files")
         file_store_module.INDEX_FILE = os.path.join(file_store_module.FILES_DIR, "index.json")
+        update_store_module.UPDATE_DIR = os.path.join(temp_dir, "updates")
 
     config = {"server_name": "MeowMess-test", "host": "127.0.0.1", "port": 0,
               "tunnel": {"enabled": False}}
@@ -569,10 +755,13 @@ def main() -> int:
 
     print(f"Тестовый сервер: {base}")
     try:
-        run_tests(base, temp_dir or server_module.DATA_DIR)
+        run_tests(base, temp_dir or server_module.DATA_DIR, update_test=bool(temp_dir))
     finally:
         httpd.shutdown()
         httpd.server_close()
+        if server_module.Handler.app is not None:
+            server_module.Handler.app.close()
+            server_module.Handler.app = None
         if temp_dir:
             shutil.rmtree(temp_dir, ignore_errors=True)
 

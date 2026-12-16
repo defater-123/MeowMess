@@ -83,15 +83,27 @@
   function applyAvatar(element, avatar, fallbackText) {
     if (!element) return;
     const id = avatar && avatar.id ? String(avatar.id) : '';
-    if (id) {
-      element.style.backgroundImage = 'url("' + Api.fileUrl(id).replace(/"/g, '%22') + '")';
+    const fallback = fallbackText === undefined ? '' : fallbackText;
+    element.style.backgroundImage = '';
+    element.textContent = fallback;
+    if (!id) {
+      delete element.dataset.avatarFileId;
+      return;
+    }
+
+    element.dataset.avatarFileId = id;
+    const mime = String(avatar && avatar.type || '');
+    Api.fileObjectUrl(id, mime).then(function (result) {
+      if (!element.isConnected || element.dataset.avatarFileId !== id) return;
+      element.style.backgroundImage = 'url("' + result.url.replace(/"/g, '%22') + '")';
       element.style.backgroundSize = 'cover';
       element.style.backgroundPosition = 'center';
       element.textContent = '';
-    } else {
+    }).catch(function () {
+      if (element.dataset.avatarFileId !== id) return;
       element.style.backgroundImage = '';
-      element.textContent = fallbackText === undefined ? '' : fallbackText;
-    }
+      element.textContent = fallback;
+    });
   }
 
   function clockOf(iso) {
@@ -134,8 +146,16 @@
       file.id || '', voice.duration || '', item && item.edited || ''].join('\u001f');
   }
 
+  function messageIdentity(item) {
+    const mid = String(item && item.mid || '');
+    if (!mid) return '';
+    // На сервере mid уникален в пределах автора: два участника группы
+    // могут независимо использовать одинаковый mid.
+    return String(item && item.user || '').toLowerCase() + '\u001f' + mid;
+  }
+
   function messageKey(item, collection, index) {
-    if (item && item.mid) return 'mid:' + item.mid;
+    if (item && item.mid) return 'mid:' + messageIdentity(item);
     // У старых сообщений нет mid. Одинаковый текст сам по себе не является
     // ключом: номер появления различает две легитимные одинаковые реплики.
     const signature = messageSignature(item);
@@ -299,7 +319,7 @@
       const seenMids = new Set();
       clean = clean.filter(function (m) {
         if (!m.mid) return true;
-        const key = String(m.mid);
+        const key = messageIdentity(m);
         if (seenMids.has(key)) return false;
         seenMids.add(key);
         return true;
@@ -432,32 +452,36 @@
     let attachment = '';
     if (file && file.id) {
       const url = Api.fileUrl(file.id);
-      if (file.image || isImageName(file.name)) {
+      const mime = String(file.type || '');
+      if (file.image === true || (file.image === undefined && isImageName(file.name))) {
         attachment = '<a class="msg__photo" href="' + esc(url) + '" target="_blank" rel="noopener" ' +
           'aria-label="Открыть ' + esc(file.name) + '">' +
-          '<img class="msg__image" src="' + esc(url) + '" alt="' + esc(file.name) + '" loading="lazy"></a>';
+          '<img class="msg__image" data-file-preview="' + esc(file.id) + '" ' +
+          'data-file-mime="' + esc(mime) + '" alt="' + esc(file.name) + '" loading="lazy"></a>';
       } else if (file.audio || isAudioName(file.name)) {
-        attachment = '<audio class="msg__audio" src="' + esc(url) + '" controls preload="metadata" aria-label="Голосовое сообщение"></audio>';
+        attachment = '<audio class="msg__audio" data-file-preview="' + esc(file.id) + '" ' +
+          'data-file-mime="' + esc(mime) + '" controls preload="metadata" aria-label="Голосовое сообщение"></audio>';
       } else {
         attachment = '<div class="file">' +
           '<svg class="icon" aria-hidden="true"><use href="#i-file"></use></svg>' +
           '<span class="file__body"><span class="file__name">' + esc(file.name) + '</span>' +
           '<span class="file__size">' + formatSize(file.size) + '</span></span>' +
-          '<a class="icon-btn" href="' + esc(url) + '" download="' + esc(file.name) + '" ' +
+          '<a class="icon-btn" href="' + esc(url) + '" data-file-download="' + esc(file.id) + '" ' +
+          'data-file-mime="' + esc(mime) + '" download="' + esc(file.name) + '" ' +
           'aria-label="Скачать ' + esc(file.name) + '">' +
           '<svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg></a></div>';
       }
     }
     const text = String(message.message || '');
     let statusHtml = '';
-    if (message.temp) {
-      statusHtml = '<span class="msg__status msg__status--sending" aria-hidden="true">●</span>';
-    } else if (message._failed) {
+    if (message._failed) {
       statusHtml = '<button type="button" class="msg__status msg__status--failed" ' +
         'data-resend-mid="' + esc(message.mid || '') + '" ' +
         'title="Не отправлено. Нажмите для повтора" aria-label="Повторить отправку">✕</button>';
+    } else if (message.temp) {
+      statusHtml = '<span class="msg__status msg__status--sending" aria-hidden="true">●</span>';
     }
-    return '<article class="msg ' + (mine ? 'msg--out' : 'msg--in') + (message.temp ? ' msg--sending' : '') + (message._failed ? ' msg--failed' : '') + '" data-mid="' + esc(message.mid || '') + '" style="--i:' + index + '">' +
+    return '<article class="msg ' + (mine ? 'msg--out' : 'msg--in') + (message.temp && !message._failed ? ' msg--sending' : '') + (message._failed ? ' msg--failed' : '') + '" data-mid="' + esc(message.mid || '') + '" data-author="' + esc(message.user || '') + '" style="--i:' + index + '">' +
       '<p class="msg__who">' + esc(mine ? 'вы' : message.user) + '</p>' +
       (text ? '<p class="msg__text">' + esc(text) + '</p>' : '') +
       attachment +
@@ -466,8 +490,41 @@
       '</article>';
   }
 
+  function hydrateAttachments(root) {
+    if (!root || !root.querySelectorAll) return;
+    root.querySelectorAll('[data-file-preview]').forEach(function (element) {
+      const id = element.dataset.filePreview;
+      const mime = element.dataset.fileMime || '';
+      if (!id) return;
+      Api.fileObjectUrl(id, mime).then(function (result) {
+        if (!element.isConnected || element.dataset.filePreview !== id) return;
+        element.src = result.url;
+        const link = element.closest('a');
+        if (link) link.href = result.url;
+      }).catch(function (err) {
+        if (!element.isConnected || element.dataset.filePreview !== id) return;
+        element.classList.add('msg__media--failed');
+        element.title = 'Не удалось загрузить вложение: ' + (err && err.message || err);
+      });
+    });
+
+    root.querySelectorAll('[data-file-download]').forEach(function (element) {
+      const id = element.dataset.fileDownload;
+      const mime = element.dataset.fileMime || '';
+      if (!id) return;
+      Api.fileObjectUrl(id, mime).then(function (result) {
+        if (!element.isConnected || element.dataset.fileDownload !== id) return;
+        element.href = result.url;
+      }).catch(function (err) {
+        if (!element.isConnected || element.dataset.fileDownload !== id) return;
+        element.classList.add('is-failed');
+        element.title = 'Не удалось загрузить вложение: ' + (err && err.message || err);
+      });
+    });
+  }
+
   function isImageName(name) {
-    return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(String(name || ''));
+    return /\.(png|jpe?g|gif|webp|bmp)$/i.test(String(name || ''));
   }
 
   function formatSize(bytes) {
@@ -511,7 +568,22 @@
       html += messageHtml(item, index, String(item.user || '').toLowerCase() === me);
     });
     threadState('full', html);
+    hydrateAttachments(threadEl);
     threadEl.scrollTop = threadEl.scrollHeight;
+  }
+
+  function resetChatView() {
+    state.target = null;
+    titleEl.textContent = 'Диалог';
+    avatarEl.textContent = '—';
+    avatarEl.style.backgroundImage = '';
+    metaEl.textContent = 'выберите диалог';
+    threadEl.dataset.kind = 'group';
+    membersPanel.hidden = true;
+    membersBtn.hidden = true;
+    membersBtn.setAttribute('aria-expanded', 'false');
+    membersList.innerHTML = '';
+    renderThread(null);
   }
 
   // Добавляет одно сообщение в DOM без полного перерисовки
@@ -541,6 +613,7 @@
     nodes.forEach(function (node) {
       if (node.nodeType === 1) inner.appendChild(node);
     });
+    hydrateAttachments(inner);
     threadEl.scrollTop = threadEl.scrollHeight;
   }
 
@@ -557,7 +630,12 @@
     // Сравнивать текст нельзя: два одинаковых сообщения пользователя —
     // это два разных сообщения.
     const existingIdx = item.mid
-      ? messages.findIndex(function (m) { return String(m.mid || '') === String(item.mid); })
+      ? messages.findIndex(function (m) {
+        if (String(m.mid || '') !== String(item.mid)) return false;
+        const author = String(item.user || '').toLowerCase();
+        const other = String(m.user || '').toLowerCase();
+        return !author || !other || author === other;
+      })
       : -1;
 
     if (existingIdx >= 0) {
@@ -585,8 +663,11 @@
     const mid = String(item && item.mid || '');
     if (!target || !mid || !state.threads[target]) return false;
     const before = state.threads[target].length;
+    const author = String(item && item.user || '').toLowerCase();
     state.threads[target] = state.threads[target].filter(function (m) {
-      return String(m.mid || '') !== mid;
+      if (String(m.mid || '') !== mid) return true;
+      const other = String(m.user || '').toLowerCase();
+      return !author || !other || author !== other;
     });
     if (state.threads[target].length === before) return false;
     state.known[target] = new Set();
@@ -643,9 +724,12 @@
       console.warn('[history] failed:', data.detail || data.error);
       return;
     }
+    // История успешно открыта — сразу убираем badge, не дожидаясь
+    // следующего фонового обновления списка диалогов.
+    clearUnreadLocally(target);
     const serverMessages = data.messages || [];
-    const serverMids = new Set(serverMessages.map(function (item) {
-      return String(item.mid || '');
+    const serverIdentities = new Set(serverMessages.map(function (item) {
+      return messageIdentity(item);
     }).filter(Boolean));
     let current = state.threads[target] || [];
     if (!serverMessages.length) {
@@ -654,7 +738,8 @@
     } else {
       // Удалённое на сервере сообщение должно исчезнуть и из локального кэша.
       current = current.filter(function (item) {
-        return item.temp || item._failed || !item.mid || serverMids.has(String(item.mid));
+        if (item.temp || item._failed || !item.mid || !item.user) return true;
+        return serverIdentities.has(messageIdentity(item));
       });
     }
     state.threads[target] = current;
@@ -703,7 +788,7 @@
     }
   }
 
-  // Сводка по диалогу из其内容 — чтобы список обновлялся сразу при приходе
+  // Сводка по диалогу из его содержимого — чтобы список обновлялся сразу при приходе
   // сообщения, без переоткрытия чата.
   function branchOf(target) {
     const idx = String(target || '').indexOf('/');
@@ -723,6 +808,24 @@
     if (branch.kind === 'user' && branch.name) return 'user/' + branch.name;
     if (item && item.recipient) return 'user/' + String(item.recipient);
     return raw;
+  }
+
+  function clearUnreadLocally(target) {
+    const branch = branchOf(target);
+    let found = null;
+    if (branch.kind === 'group') {
+      found = (state.dialogs.groups || []).find(function (g) {
+        return String(g.name).toLowerCase() === branch.name.toLowerCase();
+      });
+    } else {
+      found = (state.dialogs.direct || []).find(function (d) {
+        return String(d.peer).toLowerCase() === branch.name.toLowerCase();
+      });
+    }
+    if (!found || !found.unread) return;
+    found.unread = 0;
+    renderList();
+    debounceSave();
   }
 
   function setPreview(target, item, isNew) {
@@ -751,7 +854,8 @@
     if (found) {
       found.last = { user: item.user, text: text.slice(0, 160), time: item.time };
       const me = (state.dialogs.me && state.dialogs.me.user || '').toLowerCase();
-      if (isNew !== false && String(item.user || '').toLowerCase() !== me) {
+      const isOwn = String(item.user || '').toLowerCase() === me;
+      if (isNew !== false && !isOwn && state.target !== target) {
         found.unread = (found.unread || 0) + 1;
       }
       debounceSave();
@@ -769,52 +873,60 @@
         state.inboxCursor = data.cursor;
       }
       const items = data.messages || [];
-      if (!items.length) return;
-
-      items.forEach(function (item) {
-        const target = incomingTarget(item);
-        if (!target) return;
-        if (item.deleted) {
-          removeMessage(target, item);
-          return;
-        }
-        if (item.event === 'history_cleared') {
-          state.threads[target] = [];
-          state.known[target] = new Set();
-          if (state.target === target) renderThread(target);
-          return;
-        }
-        if (item.event === 'group_renamed') {
-          const oldTarget = 'group/' + String(item.old_name || '');
-          const newTarget = 'group/' + String(item.new_name || '');
-          if (state.threads[oldTarget]) {
-            state.threads[newTarget] = state.threads[oldTarget];
-            delete state.threads[oldTarget];
+      if (items.length) {
+        items.forEach(function (item) {
+          const target = incomingTarget(item);
+          if (!target) return;
+          if (item.deleted) {
+            removeMessage(target, item);
+            return;
           }
-          if (state.known[oldTarget]) {
-            state.known[newTarget] = state.known[oldTarget];
-            delete state.known[oldTarget];
+          if (item.event === 'history_cleared') {
+            state.threads[target] = [];
+            state.known[target] = new Set();
+            if (state.target === target) renderThread(target);
+            return;
           }
-          if (state.target === oldTarget) state.target = newTarget;
-          loadDialogs();
-          return;
+          if (item.event === 'group_renamed') {
+            const oldTarget = 'group/' + String(item.old_name || '');
+            const newTarget = 'group/' + String(item.new_name || '');
+            if (state.threads[oldTarget]) {
+              state.threads[newTarget] = state.threads[oldTarget];
+              delete state.threads[oldTarget];
+            }
+            if (state.known[oldTarget]) {
+              state.known[newTarget] = state.known[oldTarget];
+              delete state.known[oldTarget];
+            }
+            if (state.target === oldTarget) {
+              state.target = newTarget;
+              titleEl.textContent = String(item.new_name || '');
+            }
+            loadDialogs();
+            return;
+          }
+          if (item.event) return;
+          // Сначала добавляем сообщение: только новое сообщение может
+          // увеличить badge. Повтор inbox-события обновляет превью, но не
+          // увеличивает непрочитанные второй раз.
+          const added = appendMessage(target, item);
+          setPreview(target, item, added && !item.edited);
+          if (added && state.target === target) {
+            renderThread(target);
+          }
+        });
+        // Список обновляем сразу — preview и badge меняются без повторного
+        // нажатия на чат.
+        renderList();
+        if (state.target) {
+          Api.markRead(state.target);
         }
-        if (item.event) return;
-        setPreview(target, item, !item.edited);
-        const added = appendMessage(target, item);
-        if (added && state.target === target) {
-          renderThread(target);
-        }
-      });
-      // Список обновляем сразу — preview и badge меняются без повторного
-      // нажатия на чат.
-      renderList();
-      debounceSave();
-      if (state.target) {
-        Api.markRead(state.target);
       }
       state.ticks += 1;
+      // Периодическое обновление нужно даже без новых inbox-событий:
+      // участники, аватары и счётчики могут измениться на другом клиенте.
       if (state.ticks % 5 === 0) await loadDialogs();
+      debounceSave();
     } finally {
       state.polling = false;
     }
@@ -970,6 +1082,7 @@
             const idx = threads.findIndex(function (m) { return m.mid === tempMid; });
             if (idx >= 0) {
               threads[idx]._failed = true;
+              delete threads[idx].temp;
               debounceSave();
               if (state.target === target) renderThread(target);
             }
@@ -984,7 +1097,7 @@
           const idx = threads.findIndex(function (m) { return m.mid === tempMid; });
           if (idx >= 0) {
             const oldKey = messageKey(threads[idx], threads, idx);
-            threads[idx].mid = received.mid || Api.lastMid || tempMid;
+            threads[idx].mid = received.mid || tempMid;
             threads[idx].time = received.time || new Date().toISOString();
             threads[idx].message = received.message !== undefined ? received.message : threads[idx].message;
             threads[idx].file = received.file || threads[idx].file;
@@ -1005,6 +1118,7 @@
           const idx = threads.findIndex(function (m) { return m.mid === tempMid; });
           if (idx >= 0) {
             threads[idx]._failed = true;
+            delete threads[idx].temp;
             debounceSave();
             if (state.target === target) renderThread(target);
           }
@@ -1027,8 +1141,11 @@
   }
 
   function isImageFile(file) {
-    if (file.type && file.type.startsWith('image/')) return true;
-    return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(file.name);
+    const type = String(file.type || '').toLowerCase().split(';', 1)[0].trim();
+    if (['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp'].includes(type)) {
+      return true;
+    }
+    return !type && /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name);
   }
 
   function showAttachment(file) {
@@ -1098,7 +1215,13 @@
           file.voiceDuration = duration;
           showAttachment(file);
         };
-        mediaRecorder.start(100);
+        try {
+          mediaRecorder.start(100);
+        } catch (startError) {
+          stream.getTracks().forEach(function (t) { t.stop(); });
+          mediaRecorder = null;
+          throw startError;
+        }
 
         // UI: показываем визуализатор, скрываем поле ввода
         voiceRecorderEl.hidden = false;
@@ -1270,7 +1393,6 @@
       items.push({ label: 'Удалить группу', icon: 'i-close', danger: true, action: function (ctx) { deleteGroup(groupName); } });
     } else if (isSystem) {
       items.push('separator');
-      items.push({ label: 'Очистить историю', icon: 'i-file', action: function (ctx) { clearGroupHistory(groupName); } });
       items.push({ label: 'Покинуть группу', icon: 'i-out', danger: true, action: function (ctx) { leaveGroup(groupName); } });
     } else {
       items.push('separator');
@@ -1350,8 +1472,7 @@
     state.threads[target] = [];
     state.known[target] = new Set();
     if (state.target === target) {
-      state.target = null;
-      renderThread(null);
+      resetChatView();
     }
     renderList();
     debounceSave();
@@ -1445,8 +1566,7 @@
     state.known['user/' + peer] = new Set();
     renderList();
     if (state.target === 'user/' + peer) {
-      state.target = null;
-      renderThread(null);
+      resetChatView();
     }
     debounceSave();
   }
@@ -1484,11 +1604,9 @@
     let attachment = null;
     if (message.file && message.file.id) {
       try {
-        const response = await fetch(Api.fileUrl(message.file.id));
-        if (!response.ok) throw new Error('HTTP ' + response.status);
-        const blob = await response.blob();
-        const file = new File([blob], message.file.name || 'file', {
-          type: message.file.type || blob.type || 'application/octet-stream'
+        const fetched = await Api.fileBlob(message.file.id, message.file.type || '');
+        const file = new File([fetched.blob], message.file.name || 'file', {
+          type: fetched.type || message.file.type || 'application/octet-stream'
         });
         const uploaded = await Api.upload(file, target);
         if (!uploaded.ok) throw new Error(uploaded.detail || uploaded.error || 'ошибка загрузки');
@@ -1507,21 +1625,32 @@
       message2: target,
       mid: tempMid,
       file: attachment,
+      voice: message.voice || null,
       temp: true
     };
     if (appendMessage(target, forwarded)) appendMessageToDOM(target, forwarded);
-    const data = await Api.send(target, message.message, tempMid, attachment);
+    const data = await Api.send(target, message.message, tempMid, attachment, forwarded.voice);
     const threads = state.threads[target] || [];
     const index = threads.findIndex(function (m) { return m.mid === tempMid; });
     if (!data.ok) {
-      if (index >= 0) threads[index]._failed = true;
+      if (index >= 0) {
+        threads[index]._failed = true;
+        delete threads[index].temp;
+      }
       alert('Не удалось переслать: ' + (data.detail || data.error || 'ошибка сервера'));
     } else if (index >= 0) {
       const received = data.message || {};
+      const oldKey = messageKey(threads[index], threads, index);
       threads[index].mid = received.mid || tempMid;
       threads[index].time = received.time || threads[index].time;
       threads[index].file = received.file || attachment;
+      threads[index].voice = received.voice || forwarded.voice;
       delete threads[index].temp;
+      delete threads[index]._failed;
+      if (!state.known[target]) state.known[target] = new Set();
+      state.known[target].delete(oldKey);
+      state.known[target].add(messageKey(threads[index], threads, index));
+      setPreview(target, threads[index], false);
     }
     debounceSave();
     if (state.target === target) renderThread(target);
@@ -1565,15 +1694,25 @@
     const text = forAll ? 'Удалить сообщение у всех участников?' : 'Удалить сообщение только у себя?';
     if (!confirm(text)) return;
     if (!forAll) {
+      if (!message.mid) {
+        alert('Это сообщение слишком старое для удаления у себя.');
+        return;
+      }
+      const data = await Api.hideMessage(target, message.mid,
+                                         message.user || Api.user || '');
+      if (!data.ok) {
+        alert('Не удалось удалить сообщение: ' + (data.detail || data.error || 'ошибка'));
+        return;
+      }
       removeMessage(target, message);
-      if (message.mid) await Api.hideMessage(target, message.mid);
       return;
     }
     if (!message.mid) {
       alert('Это сообщение слишком старое для удаления у всех.');
       return;
     }
-    const data = await Api.deleteMessage(target, message.mid);
+    const data = await Api.deleteMessage(target, message.mid,
+                                         message.user || '');
     if (!data.ok) {
       alert('Не удалось удалить сообщение: ' + (data.detail || data.error || 'ошибка'));
       return;
@@ -1629,7 +1768,10 @@
       name: group.name,
       owner: group.owner,
       avatar: group.avatar || null,
-      members: (group.members || []).map(m => ({ user: m, isOwner: m === group.owner }))
+      members: (group.members || []).map(m => ({
+        user: m,
+        isOwner: String(m).toLowerCase() === String(group.owner || '').toLowerCase()
+      }))
     };
     const me = (state.dialogs.me && state.dialogs.me.user || '').toLowerCase();
     const isOwner = group.owner && group.owner.toLowerCase() === me;
@@ -1728,8 +1870,9 @@
     const groupInList = (state.dialogs.groups || []).find(g => g.name === currentGroupSettings.name);
     if (groupInList) groupInList.members = currentGroupSettings.members.map(m => m.user);
     if (state.target === 'group/' + currentGroupSettings.name) {
-      metaEl.textContent = groupInList.members.length + ' участников';
-      membersList.innerHTML = groupInList.members.map((m, i) =>
+      const members = currentGroupSettings.members.map(m => m.user);
+      metaEl.textContent = members.length + ' участников';
+      membersList.innerHTML = members.map((m, i) =>
         '<li class="member" style="--i:' + i + '">' +
           '<span class="avatar avatar--mini" aria-hidden="true">' + esc(initials(m)) + '</span>' +
           esc(m) + '</li>'
@@ -1755,8 +1898,9 @@
     const groupInList = (state.dialogs.groups || []).find(g => g.name === currentGroupSettings.name);
     if (groupInList) groupInList.members = currentGroupSettings.members.map(m => m.user);
     if (state.target === 'group/' + currentGroupSettings.name) {
-      metaEl.textContent = groupInList.members.length + ' участников';
-      membersList.innerHTML = groupInList.members.map((m, i) =>
+      const members = currentGroupSettings.members.map(m => m.user);
+      metaEl.textContent = members.length + ' участников';
+      membersList.innerHTML = members.map((m, i) =>
         '<li class="member" style="--i:' + i + '">' +
           '<span class="avatar avatar--mini" aria-hidden="true">' + esc(initials(m)) + '</span>' +
           esc(m) + '</li>'
@@ -1768,27 +1912,28 @@
 
   async function deleteCurrentGroup() {
     if (!currentGroupSettings) return;
-    const confirmText = 'Удалить группу "' + currentGroupSettings.name + '"?\nЭто действие необратимо. Все сообщения будут удалены.';
+    const groupName = currentGroupSettings.name;
+    const target = 'group/' + groupName;
+    const confirmText = 'Удалить группу "' + groupName + '"?\nЭто действие необратимо. Все сообщения будут удалены.';
     if (!confirm(confirmText)) return;
     if (!confirm('Вы уверены? Группа будет удалена навсегда.')) return;
 
-    const data = await Api.deleteGroup(currentGroupSettings.name);
+    const data = await Api.deleteGroup(groupName);
     if (!data.ok) {
       alert('Не удалось удалить: ' + (data.detail || data.error || 'ошибка'));
       return;
     }
     // Удаляем из списка диалогов
-    state.dialogs.groups = (state.dialogs.groups || []).filter(g => g.name !== currentGroupSettings.name);
-    state.threads['group/' + currentGroupSettings.name] = [];
-    state.known['group/' + currentGroupSettings.name] = new Set();
+    state.dialogs.groups = (state.dialogs.groups || []).filter(g => g.name !== groupName);
+    state.threads[target] = [];
+    state.known[target] = new Set();
     closeGroupSettingsModal();
-    if (state.target === 'group/' + currentGroupSettings.name) {
-      state.target = null;
-      renderThread(null);
+    if (state.target === target) {
+      resetChatView();
     }
     renderList();
     debounceSave();
-    saveMessagesToCache('group/' + currentGroupSettings.name); // сохранить пустой массив
+    await saveMessagesToCache(target); // сохранить пустой массив
     await loadDialogs();
   }
 
@@ -1866,6 +2011,7 @@
   async function logoutAccount() {
     const user = (state.dialogs.me && state.dialogs.me.user) || Api.user;
     stopPolling();
+    if (mediaRecorder && mediaRecorder.state !== 'inactive') cancelVoiceRecording();
     try {
       await Api.logout();
     } catch (e) {}
@@ -1942,17 +2088,18 @@
       loadDialogs().then(function () { refreshBtn.removeAttribute('aria-busy'); });
       return;
     }
-    if (target.closest('[data-chat-head-id]') && threadEl.dataset.kind === 'group') {
-      // Клик по заголовку группы — открыть настройки
-      const groupName = targetName(state.target);
-      openGroupSettingsModal(groupName);
-      return;
-    }
     if (target.closest('[data-back]')) { app.dataset.view = 'list'; return; }
     if (target.closest('[data-members]')) {
       const open = membersBtn.getAttribute('aria-expanded') === 'true';
       membersBtn.setAttribute('aria-expanded', String(!open));
       membersPanel.hidden = open;
+      return;
+    }
+    if (target.closest('[data-chat-head-id]') && threadEl.dataset.kind === 'group') {
+      // Клик по заголовку группы — открыть настройки. Кнопка участников
+      // обработана выше: она находится внутри заголовка.
+      const groupName = targetName(state.target);
+      openGroupSettingsModal(groupName);
       return;
     }
     if (target.closest('[data-compose-focus]')) { textEl.focus(); return; }
@@ -2029,6 +2176,7 @@
   window.addEventListener('offline', function () { setListState('error'); });
   window.addEventListener('online', function () { loadDialogs(); });
   window.addEventListener('pagehide', function () {
+    if (mediaRecorder && mediaRecorder.state !== 'inactive') cancelVoiceRecording();
     if (state._saveTimer) clearTimeout(state._saveTimer);
     saveCache();
   });
@@ -2095,38 +2243,47 @@
     if (!target) return;
     const threads = state.threads[target];
     if (!threads) return;
-    const idx = threads.findIndex(function (m) { return m.mid === mid; });
+    const me = String(Api.user || '').toLowerCase();
+    const idx = threads.findIndex(function (m) {
+      if (m.mid !== mid) return false;
+      const author = String(m.user || '').toLowerCase();
+      return !me || !author || author === me;
+    });
     if (idx < 0) return;
     const item = threads[idx];
     // Повторная отправка: помечаем как temp, отправляем на сервер
     item.temp = true;
     delete item._failed;
     renderThread(target);
-    Api.send(target, item.message, item.mid, item.file)
+    Api.send(target, item.message, item.mid, item.file, item.voice)
       .then(function (data) {
         if (!data.ok) {
           item._failed = true;
-          item.temp = false;
+          delete item.temp;
           debounceSave();
           if (state.target === target) renderThread(target);
           textEl.title = 'Не отправлено: ' + (data.error || 'ошибка сервера');
           return;
         }
         const received = data.message || {};
-        item.mid = received.mid || Api.lastMid || item.mid;
+        const oldKey = messageKey(item, threads, idx);
+        item.mid = received.mid || item.mid;
         item.time = received.time || new Date().toISOString();
         item.message = received.message !== undefined ? received.message : item.message;
         item.file = received.file || item.file;
         item.voice = received.voice || item.voice;
         delete item.temp;
         delete item._failed;
+        if (!state.known[target]) state.known[target] = new Set();
+        state.known[target].delete(oldKey);
         state.known[target].add(messageKey(item, threads, idx));
+        setPreview(target, item, false);
         debounceSave();
         if (state.target === target) renderThread(target);
       })
       .catch(function () {
         item._failed = true;
-        item.temp = false;
+        delete item.temp;
         debounceSave();
         if (state.target === target) renderThread(target);
         textEl.title = 'Не отправлено: сеть';

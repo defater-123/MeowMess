@@ -5,7 +5,7 @@
     Messenger/Server/cloude/chat/
         group-general.txt       сообщения группы general
         group-test.txt          сообщения группы test
-        mognul-sigma.txt        личная переписка Mognul ↔ sigma
+        direct-mognul~sigma.txt личная переписка Mognul ↔ sigma
 
 При запуске папка пересоздаётся из JSON-базы (полная история), затем каждое
 новое сообщение дописывается в конец соответствующего файла. Файлы можно
@@ -15,20 +15,33 @@
 from __future__ import annotations
 
 import os
-import re
 import threading
 from typing import Any, Dict
+from urllib.parse import quote
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHAT_DIR = os.path.join(BASE_DIR, "cloude", "chat")
 
-_UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
+# Компоненты имени кодируются, а не заменяются произвольным символом: иначе
+# ``a-b+c`` и ``a+b-c`` (и разные пары участников) могли бы получить одно имя.
+_NAME_SAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
+_COMPONENT_SEPARATOR = "~"
 
 
 def safe_name(value: str) -> str:
-    """Имя файла без путей и спецсимволов."""
-    cleaned = _UNSAFE.sub("_", str(value or "")).strip("._")
-    return cleaned.lower() or "unknown"
+    """Обратимо кодирует компонент имени файла.
+
+    ``~`` используется как разделитель пары в direct-файлах, поэтому он и любые
+    спецсимволы кодируются. Пустое имя получает отдельный маркер ``~``.
+    """
+    text = str(value or "").lower()
+    if not text:
+        return "~"
+    # quote всегда оставляет ``~`` неизменным (RFC 3986 unreserved), хотя он
+    # используется как разделитель пары. Кодируем его вручную, иначе имена
+    # ``a~b`` + ``c`` и ``a`` + ``b~c`` получили бы один файл.
+    encoded = quote(text, safe=_NAME_SAFE, encoding="utf-8", errors="strict")
+    return encoded.replace("~", "%7E")
 
 
 def group_file(name: str) -> str:
@@ -37,7 +50,7 @@ def group_file(name: str) -> str:
 
 def direct_file(a: str, b: str) -> str:
     names = sorted([safe_name(a), safe_name(b)])
-    return "-".join(names) + ".txt"
+    return "direct-" + _COMPONENT_SEPARATOR.join(names) + ".txt"
 
 
 def line_of(item: Dict[str, Any]) -> str:

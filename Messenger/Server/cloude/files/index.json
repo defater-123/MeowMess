@@ -19,7 +19,7 @@
       "size": 408691,
       "type": "image/png",
       "owner": "Mognul",
-      "target": "user/alex",
+      "target": "direct/alex|mognul",
       "image": true,
       "time": "2026-12-13T14:54:49+12:00",
       "url": "/api/file?id=d9836640d5ff45079806dc90bdfb5db0"
@@ -31,7 +31,7 @@
       "size": 262612,
       "type": "application/pdf",
       "owner": "Mognul",
-      "target": "user/alex",
+      "target": "direct/alex|mognul",
       "image": false,
       "time": "2026-12-13T15:35:16+12:00",
       "url": "/api/file?id=eedefb20ae634e2fa317cf779dc4c5ce"
@@ -43,7 +43,7 @@
       "size": 38281,
       "type": "audio/webm",
       "owner": "Mognul",
-      "target": "user/alex",
+      "target": "direct/alex|mognul",
       "image": false,
       "time": "2026-12-13T15:58:20+12:00"
     },
@@ -150,7 +150,7 @@
       "size": 1010212,
       "type": "image/png",
       "owner": "Mognul",
-      "target": "user/alex",
+      "target": "direct/alex|mognul",
       "image": true,
       "time": "2026-12-13T16:58:12+12:00",
       "url": "/api/file?id=e41422ca08d14c118dd8ad0fb7be1057"
@@ -162,7 +162,7 @@
       "size": 1010212,
       "type": "image/png",
       "owner": "Mognul",
-      "target": "user/alex",
+      "target": "direct/alex|mognul",
       "image": true,
       "time": "2026-12-13T16:58:13+12:00",
       "url": "/api/file?id=6da6418cd25c42cba2bfb5c40b63406c"
@@ -174,7 +174,7 @@
       "size": 1010212,
       "type": "image/png",
       "owner": "Mognul",
-      "target": "user/alex",
+      "target": "direct/alex|mognul",
       "image": true,
       "time": "2026-12-13T16:58:17+12:00",
       "url": "/api/file?id=02d6e620fd3549e0aefc7884a3d152b5"
@@ -186,7 +186,7 @@
       "size": 1010212,
       "type": "image/png",
       "owner": "Mognul",
-      "target": "user/alex",
+      "target": "direct/alex|mognul",
       "image": true,
       "time": "2026-12-13T16:58:20+12:00",
       "url": "/api/file?id=620a9dd47182455f92ca9ece995dea16"
@@ -222,7 +222,7 @@
       "size": 1010212,
       "type": "image/png",
       "owner": "Mognul",
-      "target": "user/alex",
+      "target": "direct/alex|mognul",
       "image": true,
       "time": "2026-12-13T17:44:33+12:00"
     },
@@ -233,7 +233,7 @@
       "size": 1010212,
       "type": "image/png",
       "owner": "Mognul",
-      "target": "user/alex",
+      "target": "direct/alex|mognul",
       "image": true,
       "time": "2026-12-13T18:33:35+12:00",
       "url": "/api/file?id=1fe95c8f7dee4884b4b153ebf01eabd1"
@@ -245,7 +245,7 @@
       "size": 1010212,
       "type": "image/png",
       "owner": "Mognul",
-      "target": "user/alex",
+      "target": "direct/alex|mognul",
       "image": true,
       "time": "2026-12-13T18:33:35+12:00"
     },
